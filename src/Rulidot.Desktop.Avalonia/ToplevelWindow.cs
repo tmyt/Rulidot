@@ -37,7 +37,9 @@ internal sealed class ToplevelWindow : Window, ISurfaceHost
         _host = host;
         _toplevel = toplevel;
         toplevel.Tag = this;
-        ShowActivated = true;
+        // A window with no title, of the app whose window has the keyboard, is shown without taking it: Wine makes a
+        // popup with a frame shown without activation (an autocomplete list) a toplevel (see the Windows desktop)
+        ShowActivated = !(toplevel.Title.Length == 0 && host.Compositor.KeyboardFocus?.Client == toplevel.Client);
         WindowStartupLocation = toplevel.Parent?.Tag is ToplevelWindow { IsVisible: true } ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen;
         Background = new SolidColorBrush(Color.FromRgb(0x20, 0x20, 0x20));
         View = new SurfaceView(host.Compositor) { Cursor = host.Cursor };

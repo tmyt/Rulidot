@@ -19,6 +19,7 @@ internal sealed class ToplevelWindow : SurfaceWindow
     private bool _userSized;
     private bool _fullscreen;
     private bool _csd;
+    private bool _noActivate;
     private Size _sizeAtEnter;
     private (WindowState State, WindowStyle Style, ResizeMode Resize) _beforeFullscreen;
 
@@ -26,7 +27,12 @@ internal sealed class ToplevelWindow : SurfaceWindow
     {
         _toplevel = toplevel;
         toplevel.Tag = this;
-        ShowActivated = true;
+        // A window with no title, of the app whose window has the keyboard, does not take it: Wine makes a popup with
+        // a frame that is shown without activation (an autocomplete list: WS_POPUP | WS_THICKFRAME, SWP_NOACTIVATE) a
+        // toplevel, and the window the keyboard enters becomes its foreground window, so the list would take the
+        // keyboard from the window the user types in. A title (a dialog's) makes it a window like the others.
+        _noActivate = toplevel.Title.Length == 0 && host.Compositor.KeyboardFocus?.Client == toplevel.Client;
+        ShowActivated = !_noActivate;
         if (toplevel.Parent?.Tag is ToplevelWindow owner && owner.IsLoaded)
         {
             Owner = owner;
@@ -152,6 +158,11 @@ internal sealed class ToplevelWindow : SurfaceWindow
     {
         string title = _toplevel.Title.Length > 0 ? _toplevel.Title : _toplevel.AppId.Length > 0 ? _toplevel.AppId : "Wayland";
         Title = title;
+        if (_noActivate && _toplevel.Title.Length > 0)
+        {
+            _noActivate = false;
+            ApplyNoActivate();
+        }
         if (_csd != _toplevel.ClientSideDecoration) ApplyDecoration();
         ApplyMinMax();
     }
@@ -210,7 +221,17 @@ internal sealed class ToplevelWindow : SurfaceWindow
         // A dark title bar, like the apps' dark variants the guest asks for
         int dark = 1;
         Native.DwmSetWindowAttribute(Hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+        if (_noActivate) ApplyNoActivate();
         UpdateConstraints();
+    }
+
+    /// <summary>Whether a click activates the window (it never does while it does not take the keyboard).</summary>
+    private void ApplyNoActivate()
+    {
+        if (Hwnd == 0) return;
+        nint ex = Native.GetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE);
+        ex = _noActivate ? ex | Native.WS_EX_NOACTIVATE : ex & ~(nint)Native.WS_EX_NOACTIVATE;
+        Native.SetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE, ex);
     }
 
     protected override void OnScaleChanged()

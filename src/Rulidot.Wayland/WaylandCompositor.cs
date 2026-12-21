@@ -792,7 +792,8 @@ public sealed class WaylandCompositor : ILinkFrameHandler
     internal void OnToplevelDestroyed(XdgToplevel toplevel)
     {
         _toplevels.Remove(toplevel);
-        if (Seat.KeyboardFocus == toplevel.Surface) Seat.SetKeyboardFocus(null);
+        // The client destroys the surface next (Wine does, as a window is destroyed): the leave would come too late
+        if (Seat.KeyboardFocus == toplevel.Surface) Seat.SetKeyboardFocus(null, leaveLost: true);
     }
 
     internal void OnPopupCreated(XdgPopup popup)

@@ -217,6 +217,46 @@ public class CompositorTests
     }
 
     [Fact]
+    public void KeysDownAtALostLeaveGoUpAtTheAppsNextEnter()
+    {
+        // Wine closes a dialog as a key goes down: it destroys the toplevel, then the surface, so the leave comes after
+        // the surface is gone and is lost; the key's release comes when no surface has the keyboard
+        var relay = Connect();
+        CreateToplevel(relay, "main");
+        relay.Request(Conn, relay.Begin(WlCompositorId, 0).UInt(30)); // create_surface
+        relay.Request(Conn, relay.Begin(WmBase, 2).UInt(31).UInt(30)); // get_xdg_surface
+        relay.Request(Conn, relay.Begin(31, 1).UInt(32)); // get_toplevel
+        relay.Request(Conn, relay.Begin(32, 2).String("dialog")); // set_title
+        relay.Request(Conn, relay.Begin(30, 6)); // commit
+        relay.Request(Conn, relay.Begin(Seat, 1).UInt(40)); // get_keyboard
+        var main = relay.Compositor.Toplevels.Single(t => t.Title == "main").Surface;
+        var dialog = relay.Compositor.Toplevels.Single(t => t.Title == "dialog").Surface;
+
+        relay.Compositor.SetKeyboardFocus(dialog);
+        relay.Compositor.Key(28, true); // Enter
+        relay.Request(Conn, relay.Begin(32, 0)); // xdg_toplevel.destroy
+        relay.Request(Conn, relay.Begin(31, 0)); // xdg_surface.destroy
+        relay.Request(Conn, relay.Begin(30, 0)); // wl_surface.destroy
+        relay.Compositor.ReleaseAllKeys(); // the dialog's window lost the keyboard
+        relay.Compositor.Key(28, false); // the release, which no surface gets
+        Assert.Single(relay.To(Conn, 40, 3));
+
+        relay.Compositor.SetKeyboardFocus(main);
+        Assert.Equal(2, relay.To(Conn, 40, 1).Count()); // the dialog's enter, and the main window's, with Enter down
+        var keys = relay.To(Conn, 40, 3).ToList();
+        Assert.Equal(2, keys.Count);
+        var release = keys[1].Args;
+        release.ReadUInt(); release.ReadUInt();
+        Assert.Equal(28u, release.ReadUInt());
+        Assert.Equal(0u, release.ReadUInt()); // released
+
+        // Once only
+        relay.Compositor.SetKeyboardFocus(null);
+        relay.Compositor.SetKeyboardFocus(main);
+        Assert.Equal(2, relay.To(Conn, 40, 3).Count());
+    }
+
+    [Fact]
     public void FrameCallbacksFireAtTheTick()
     {
         var relay = Connect();

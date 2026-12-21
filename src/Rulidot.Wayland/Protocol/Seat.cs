@@ -241,29 +241,57 @@ internal sealed class Seat(WaylandCompositor compositor)
 
     public void ResetButtons() => _buttonsDown = 0;
 
-    public void SetKeyboardFocus(WlSurface? surface)
+    /// <summary>
+    /// Moves the keyboard to <paramref name="surface"/>. <paramref name="leaveLost"/>: the client is destroying the
+    /// surface that has it (its role went first), so the leave reaches the client after the surface is gone, and is
+    /// lost.
+    /// </summary>
+    public void SetKeyboardFocus(WlSurface? surface, bool leaveLost = false)
     {
         if (surface is { IsDestroyed: true }) surface = null;
         if (surface == KeyboardFocus) return;
-        if (KeyboardFocus is { IsDestroyed: false } old)
+        if (KeyboardFocus is { } old)
         {
-            uint serial = compositor.NextSerial();
-            foreach (var k in old.Client.Keyboards) k.Leave(serial, old);
+            if (old.IsDestroyed || leaveLost)
+            {
+                if (_pressed.Count > 0) _lostLeave = (old.Client, _pressed.ToArray());
+            }
+            else
+            {
+                uint serial = compositor.NextSerial();
+                foreach (var k in old.Client.Keyboards) k.Leave(serial, old);
+            }
         }
         var oldClient = KeyboardFocus?.Client;
         KeyboardFocus = surface;
         if (surface is null) return;
+        // Keys the client still has down from a lost leave: down at the enter, and up at once unless they still are
+        uint[] stale = _lostLeave is { } lost && lost.Client == surface.Client ? [.. lost.Keys.Where(key => !_pressed.Contains(key))] : [];
+        if (_lostLeave?.Client == surface.Client) _lostLeave = null;
         uint enter = compositor.NextSerial();
-        var keys = _pressed.ToArray();
+        uint[] keys = [.. _pressed, .. stale];
         foreach (var k in surface.Client.Keyboards)
         {
             k.Enter(enter, surface, keys);
             k.Modifiers(compositor.NextSerial(), _depressed, 0, _locked, 0);
         }
+        uint time = (uint)Environment.TickCount64;
+        foreach (uint key in stale)
+        {
+            uint serial = compositor.NextSerial();
+            foreach (var k in surface.Client.Keyboards) k.Key(serial, time, key, false);
+        }
         _sentDepressed = _depressed;
         _sentLocked = _locked;
         if (oldClient != surface.Client) compositor.DataDevices.OnKeyboardFocus(surface.Client);
     }
+
+    /// <summary>
+    /// The keys that were down when the keyboard left a surface with a lost leave (see <see cref="SetKeyboardFocus"/>),
+    /// and its client, which still has them down: Wine repeats such a key until it sees it go up, and the host may
+    /// never tell (the key went up in another window, or <see cref="ReleaseAllKeys"/> found no surface to tell).
+    /// </summary>
+    private (WaylandClient Client, uint[] Keys)? _lostLeave;
 
     /// <summary>The lock keys' state on the host (at focus, so that the app starts with the same state).</summary>
     public void SetLocks(bool capsLock, bool numLock)

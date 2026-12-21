@@ -88,6 +88,9 @@ internal static partial class Native
     [LibraryImport("user32.dll")]
     public static partial nint GetKeyboardLayout(uint thread);
 
+    [LibraryImport("user32.dll", EntryPoint = "MapVirtualKeyExW")]
+    public static partial uint MapVirtualKeyEx(uint code, uint mapType, nint layout);
+
     [LibraryImport("user32.dll")]
     public static partial nint GetSystemMenu(nint hwnd, [MarshalAs(UnmanagedType.Bool)] bool revert);
 

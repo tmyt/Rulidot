@@ -73,11 +73,11 @@ internal static class KeyCodes
 
     /// <summary>
     /// The keymap layout for the host's keyboard: "jp" for a Japanese one, else "us". On Windows the current keyboard
-    /// layout says; elsewhere (no portable way to ask) the user's language does, and <c>--keymap</c> overrides it.
+    /// layout says (its keys, not its language); elsewhere (no portable way to ask) the user's language does, and <c>--keymap</c> overrides it.
     /// </summary>
     public static string CurrentLayout()
     {
-        if (OperatingSystem.IsWindows()) return Win32.KeyboardLanguage() == 0x0411 ? "jp" : "us";
+        if (OperatingSystem.IsWindows()) return Win32.JapaneseKeyboard() ? "jp" : "us";
         if (Environment.GetEnvironmentVariable("XKB_DEFAULT_LAYOUT") is { Length: > 0 } xkb)
             return xkb.Split(',')[0].Trim() == "jp" ? "jp" : "us";
         return CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "ja" ? "jp" : "us";

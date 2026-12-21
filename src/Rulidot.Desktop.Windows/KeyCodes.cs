@@ -66,10 +66,16 @@ internal static class KeyCodes
         };
     }
 
-    /// <summary>The keymap layout for the current Windows keyboard layout: "jp" for Japanese, else "us".</summary>
+    /// <summary>
+    /// The keymap layout for the current Windows keyboard layout: "jp" for a Japanese keyboard, else "us". The
+    /// language alone does not say: Japanese input on a US keyboard ("英語キーボード (101/102 キー)", the layer driver
+    /// kbd101.dll) is common, and its keys are the US ones. The Yen key (scan code 0x7D) is one of the JIS layouts'
+    /// own; a US layout maps no key to it.
+    /// </summary>
     public static string CurrentLayout()
     {
-        int lang = (int)(Native.GetKeyboardLayout(0) & 0xFFFF);
-        return lang == 0x0411 ? "jp" : "us";
+        nint layout = Native.GetKeyboardLayout(0);
+        const uint MAPVK_VSC_TO_VK = 1, Yen = 0x7D;
+        return (layout & 0xFFFF) == 0x0411 && Native.MapVirtualKeyEx(Yen, MAPVK_VSC_TO_VK, layout) != 0 ? "jp" : "us";
     }
 }

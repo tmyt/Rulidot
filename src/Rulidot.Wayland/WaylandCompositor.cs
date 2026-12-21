@@ -52,6 +52,7 @@ public sealed class WaylandCompositor : ILinkFrameHandler
         Seat = new Seat(this);
         Popups = new PopupGrabs(this);
         DataDevices = new DataDevices(this);
+        TextInputs = new TextInputs(this);
         KeymapText = Encoding.UTF8.GetBytes(Keymaps.Build(_keymapLayout));
         uint name = 1;
         void Add(string iface, uint version, Func<WaylandClient, uint, uint, Resource> bind) => _globals.Add(new Global(name++, iface, version, bind));
@@ -61,6 +62,7 @@ public sealed class WaylandCompositor : ILinkFrameHandler
         Add("wl_output", 4, (c, id, v) => new WlOutput(c, id, v));
         Add("wl_seat", 9, (c, id, v) => new WlSeat(c, id, v));
         Add("wl_data_device_manager", 3, (c, id, v) => new WlDataDeviceManager(c, id, v));
+        Add("zwp_text_input_manager_v3", 1, (c, id, v) => new TextInputManager(c, id, v));
         Add("xdg_wm_base", 6, (c, id, v) => new XdgWmBase(c, id, v));
         Add("zxdg_decoration_manager_v1", 1, (c, id, v) => new DecorationManager(c, id, v));
         Add("wp_viewporter", 1, (c, id, v) => new Viewporter(c, id, v));
@@ -89,6 +91,7 @@ public sealed class WaylandCompositor : ILinkFrameHandler
     internal Seat Seat { get; }
     internal PopupGrabs Popups { get; }
     internal DataDevices DataDevices { get; }
+    internal TextInputs TextInputs { get; }
 
     /// <summary>Where the compositor's log goes (protocol errors, link trouble).</summary>
     public Action<string>? Logger { get; set; }
@@ -139,6 +142,20 @@ public sealed class WaylandCompositor : ILinkFrameHandler
     /// selection get its bytes.
     /// </summary>
     public bool SelectionBridged => _features.Contains(LinkFeature.SelectionCache);
+
+    /// <summary>
+    /// The app with the keyboard started or stopped wanting text from the host's input method, or moved its text
+    /// cursor: see <see cref="TextInput"/>.
+    /// </summary>
+    public event Action? TextInputChanged;
+
+    /// <summary>
+    /// Where the app with the keyboard wants the host's input method (an enabled zwp_text_input_v3 on the surface with
+    /// the keyboard), or null when it does not.
+    /// </summary>
+    public TextInputTarget? TextInput => TextInputs.Active is { Entered: { } surface } input
+        ? new TextInputTarget(surface, input.CursorRectangle, input.ContentPurpose)
+        : null;
 
     public OutputInfo Output
     {
@@ -652,6 +669,29 @@ public sealed class WaylandCompositor : ILinkFrameHandler
         _selectionReads[id] = read;
         using (Batch()) source.SendToHost(mime, id, (uint)maxBytes);
         return read.Task;
+    }
+
+    /// <summary>
+    /// Sends the host's input method text to the app with the keyboard (when <see cref="TextInput"/> is not null):
+    /// <paramref name="commit"/> is inserted, then <paramref name="preedit"/> (the text being composed, null for none)
+    /// is shown with its cursor from <paramref name="cursorBegin"/> to <paramref name="cursorEnd"/> (UTF-16 indexes).
+    /// </summary>
+    public void SendTextInput(string? preedit, int cursorBegin, int cursorEnd, string? commit)
+    {
+        using (Batch()) TextInputs.Active?.Send(preedit, cursorBegin, cursorEnd, commit);
+    }
+
+    private bool _textInputNoticeQueued;
+
+    internal void OnTextInputChanged()
+    {
+        if (_textInputNoticeQueued) return;
+        _textInputNoticeQueued = true;
+        QueueNotice(() =>
+        {
+            _textInputNoticeQueued = false;
+            TextInputChanged?.Invoke();
+        });
     }
 
     internal void OnAppSelection(WlDataSource source)

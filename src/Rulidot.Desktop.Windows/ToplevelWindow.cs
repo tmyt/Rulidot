@@ -20,6 +20,7 @@ internal sealed class ToplevelWindow : SurfaceWindow
     private bool _fullscreen;
     private bool _csd;
     private bool _noActivate;
+    private InputMethodBridge? _ime;
     private Size _sizeAtEnter;
     private (WindowState State, WindowStyle Style, ResizeMode Resize) _beforeFullscreen;
 
@@ -223,6 +224,9 @@ internal sealed class ToplevelWindow : SurfaceWindow
         Native.DwmSetWindowAttribute(Hwnd, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
         if (_noActivate) ApplyNoActivate();
         UpdateConstraints();
+        _ime = new InputMethodBridge(this, Root, Compositor, Host.WriteLog);
+        Compositor.TextInputChanged += _ime.Update;
+        Closed += (_, _) => Compositor.TextInputChanged -= _ime.Update;
     }
 
     /// <summary>Whether a click activates the window (it never does while it does not take the keyboard).</summary>
@@ -254,6 +258,7 @@ internal sealed class ToplevelWindow : SurfaceWindow
             if (Compositor.KeyboardFocus is { } f && f.Client == _toplevel.Client) Compositor.SetKeyboardFocus(null);
             Compositor.DismissPopups();
         }
+        _ime?.Update();
         SendConfigure();
     }
 

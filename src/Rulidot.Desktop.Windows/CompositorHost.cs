@@ -59,6 +59,9 @@ internal sealed class CompositorHost
     /// <summary>Log lines (on the UI thread).</summary>
     public event Action<string>? Log;
 
+    /// <summary>Writes a log line of the windows (on the UI thread).</summary>
+    public void WriteLog(string line) => Log?.Invoke(line);
+
     /// <summary>The number of windows shown changed.</summary>
     public event Action? WindowsChanged;
 

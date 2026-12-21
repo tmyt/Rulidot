@@ -411,6 +411,54 @@ public class CompositorTests
     }
 
     [Fact]
+    public void TextInputFollowsTheKeyboardAndCarriesTheInputMethodsText()
+    {
+        var relay = Connect();
+        var g = relay.Globals(Conn, Registry);
+        Bind(relay, Conn, g, "zwp_text_input_manager_v3", 1, 70);
+        CreateToplevel(relay);
+        var surface = relay.Compositor.Toplevels.Single().Surface;
+        relay.Request(Conn, relay.Begin(70, 1).UInt(71).UInt(Seat)); // get_text_input
+        relay.Request(Conn, relay.Begin(Seat, 1).UInt(40)); // get_keyboard
+        int changes = 0;
+        relay.Compositor.TextInputChanged += () => changes++;
+
+        // enter with the keyboard, after its enter (Wine switches to its IME's keyboard layout at the text input's);
+        // nothing for the host until the app enables it (double-buffered: at commit)
+        relay.Compositor.SetKeyboardFocus(surface);
+        Assert.Equal(surface.Id, relay.Single(Conn, 71, 0).Args.ReadObject());
+        Assert.True(relay.Events.IndexOf(relay.Single(Conn, 40, 1)) < relay.Events.IndexOf(relay.Single(Conn, 71, 0)));
+        Assert.Null(relay.Compositor.TextInput);
+        relay.Request(Conn, relay.Begin(71, 1)); // enable
+        relay.Request(Conn, relay.Begin(71, 6).Int(10).Int(20).Int(1).Int(16)); // set_cursor_rectangle
+        Assert.Null(relay.Compositor.TextInput);
+        relay.Request(Conn, relay.Begin(71, 7)); // commit
+        var target = relay.Compositor.TextInput;
+        Assert.NotNull(target);
+        Assert.Equal(surface, target.Surface);
+        Assert.Equal(new RectI(10, 20, 1, 16), target.CursorRectangle);
+        Assert.True(changes > 0);
+
+        // Preedit: the cursor goes as UTF-8 offsets ("にほ" is 6 bytes); then the commit; each closed by done(commits)
+        relay.Compositor.SendTextInput("にほん", 2, 2, null);
+        var preedit = relay.Single(Conn, 71, 2).Args;
+        Assert.Equal("にほん", preedit.ReadNonNullString());
+        Assert.Equal(6, preedit.ReadInt());
+        Assert.Equal(6, preedit.ReadInt());
+        Assert.Equal(1u, relay.Single(Conn, 71, 5).Args.ReadUInt());
+        relay.Compositor.SendTextInput(null, 0, 0, "日本");
+        Assert.Equal("日本", relay.Single(Conn, 71, 3).Args.ReadNonNullString());
+        Assert.Equal(2, relay.To(Conn, 71, 5).Count());
+
+        // leave with the keyboard: the host has no target, and text goes nowhere
+        relay.Compositor.SetKeyboardFocus(null);
+        Assert.Equal(surface.Id, relay.Single(Conn, 71, 1).Args.ReadObject());
+        Assert.Null(relay.Compositor.TextInput);
+        relay.Compositor.SendTextInput("x", 1, 1, null);
+        Assert.Single(relay.To(Conn, 71, 2));
+    }
+
+    [Fact]
     public void ClosingTheConnectionDestroysTheWindow()
     {
         var relay = Connect();

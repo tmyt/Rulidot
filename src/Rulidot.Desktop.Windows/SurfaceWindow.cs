@@ -28,6 +28,11 @@ internal abstract class SurfaceWindow : Window
         Root.Children.Add(View);
         Content = Root;
         InputMethod.SetIsInputMethodEnabled(this, false);
+        PreviewKeyDown += (_, e) => OnWpfKey(e, true);
+        PreviewKeyUp += (_, e) => OnWpfKey(e, false);
+        // WPF raises key events from the message loop, before the window procedure: the message is taken there
+        ComponentDispatcher.ThreadFilterMessage += OnThreadMessage;
+        Closed += (_, _) => ComponentDispatcher.ThreadFilterMessage -= OnThreadMessage;
         UseLayoutRounding = true;
         Root.MouseMove += (_, e) => OnPointerMove(e.GetPosition(View));
         Root.MouseLeave += (_, _) => OnPointerLeave();
@@ -115,6 +120,9 @@ internal abstract class SurfaceWindow : Window
 
     /// <summary>The window geometry's origin on the screen, in device pixels.</summary>
     public Point ViewOrigin() => View.PointToScreen(new Point(0, 0));
+
+    /// <summary>A point of the root surface (surface-local) in the window's client area, in device-independent units.</summary>
+    public Point SurfaceToClient(Point point) => View.TranslatePoint(point, this);
 
     /// <summary>Shows the tree as it is now.</summary>
     protected void Render()
@@ -241,6 +249,31 @@ internal abstract class SurfaceWindow : Window
 
     // ---- Keyboard and the rest of the window messages ----
 
+    /// <summary>
+    /// Keys go through WPF before the app (its IME is on, see <see cref="InputMethodBridge"/>): TSF sees them there,
+    /// and those it does not take go to the app from WPF's key events, as the window message gave them.
+    /// </summary>
+    internal bool KeysThroughWpf { get; set; }
+
+    private (nint WParam, nint LParam)? _keyMessage;
+
+    private void OnThreadMessage(ref MSG msg, ref bool handled)
+    {
+        if (msg.hwnd == Hwnd && msg.message is Native.WM_KEYDOWN or Native.WM_SYSKEYDOWN or Native.WM_KEYUP or Native.WM_SYSKEYUP)
+            _keyMessage = (msg.wParam, msg.lParam);
+    }
+
+    private void OnWpfKey(KeyEventArgs e, bool down)
+    {
+        if (!KeysThroughWpf || _keyMessage is not { } m) return;
+        _keyMessage = null;
+        // The IME's (its composition reaches the app as text); Alt+F4 stays the window's
+        if (e.Key == Key.ImeProcessed || (down && e.SystemKey == Key.F4)) return;
+        uint key = KeyCodes.FromMessage(m.WParam, m.LParam);
+        if (key != 0) Compositor.Key(key, down);
+        e.Handled = true;
+    }
+
     protected virtual nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
         switch (msg)
@@ -251,6 +284,8 @@ internal abstract class SurfaceWindow : Window
             case Native.WM_SYSKEYUP:
             {
                 bool down = msg is Native.WM_KEYDOWN or Native.WM_SYSKEYDOWN;
+                // WPF had the key (OnWpfKey); what it leaves is the IME's or the text box's
+                if (KeysThroughWpf) break;
                 // Alt+F4 stays the window's (the close request goes to the app)
                 if ((int)wParam == Native.VK_F4 && msg == Native.WM_SYSKEYDOWN) break;
                 uint key = KeyCodes.FromMessage(wParam, lParam);

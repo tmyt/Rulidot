@@ -250,6 +250,7 @@ internal sealed class Seat(WaylandCompositor compositor)
     {
         if (surface is { IsDestroyed: true }) surface = null;
         if (surface == KeyboardFocus) return;
+        var previous = KeyboardFocus;
         if (KeyboardFocus is { } old)
         {
             if (old.IsDestroyed || leaveLost)
@@ -264,6 +265,7 @@ internal sealed class Seat(WaylandCompositor compositor)
         }
         var oldClient = KeyboardFocus?.Client;
         KeyboardFocus = surface;
+        compositor.TextInputs.OnKeyboardLeft(previous);
         if (surface is null) return;
         // Keys the client still has down from a lost leave: down at the enter, and up at once unless they still are
         uint[] stale = _lostLeave is { } lost && lost.Client == surface.Client ? [.. lost.Keys.Where(key => !_pressed.Contains(key))] : [];
@@ -284,6 +286,8 @@ internal sealed class Seat(WaylandCompositor compositor)
         _sentDepressed = _depressed;
         _sentLocked = _locked;
         if (oldClient != surface.Client) compositor.DataDevices.OnKeyboardFocus(surface.Client);
+        // After the keyboard's enter, as other compositors: Wine picks its keyboard layout at both, its IME's last
+        compositor.TextInputs.OnKeyboardEntered(surface);
     }
 
     /// <summary>

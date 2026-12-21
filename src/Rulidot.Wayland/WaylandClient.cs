@@ -40,6 +40,7 @@ public sealed class WaylandClient
     internal List<WlKeyboard> Keyboards { get; } = [];
     internal List<WlOutput> Outputs { get; } = [];
     internal List<WlDataDevice> DataDevices { get; } = [];
+    internal List<TextInput> TextInputs { get; } = [];
 
     /// <summary>The process behind the client, as far as the compositor can tell (the app id of its first toplevel).</summary>
     public string? AppId { get; internal set; }

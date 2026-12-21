@@ -74,3 +74,9 @@ public interface IGpuSource
 /// <param name="FrameWaitMilliseconds">Time surfaces waited for the frame clock, summed.</param>
 public readonly record struct CompositorCounters(long Messages, double MessageMilliseconds, long Commits, long BytesCopied,
     double CopyMilliseconds, long Ticks, long FrameCallbacks, double FrameWaitMilliseconds);
+
+/// <summary>Where an app wants text from the host's input method (see <see cref="WaylandCompositor.TextInput"/>).</summary>
+/// <param name="Surface">The surface with the keyboard.</param>
+/// <param name="CursorRectangle">The text cursor, surface-local (empty: the app did not say).</param>
+/// <param name="ContentPurpose">zwp_text_input_v3.content_purpose: 8 is a password, 9 a PIN.</param>
+public sealed record TextInputTarget(Rulidot.Wayland.Protocol.WlSurface Surface, RectI CursorRectangle, uint ContentPurpose);

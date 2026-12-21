@@ -84,8 +84,9 @@ internal sealed class InputMethodBridge
             }
             _log?.Invoke($"[ime] {(want ? "on" : "off")}");
         }
-        // Where the app types; an app with no cursor to give (an empty rectangle) gets its window's corner
-        if (_on && target is not null && !target.CursorRectangle.IsEmpty)
+        // Where the app types. A caret 1 pixel wide can come scaled to 0 wide (winewayland rounds both of its edges):
+        // only no rectangle at all (0 × 0, what winewayland sends first) means the app has no cursor to give
+        if (_on && target is not null && target.CursorRectangle is { Width: > 0 } or { Height: > 0 })
         {
             var cursor = target.CursorRectangle;
             var top = _window.SurfaceToClient(new Point(cursor.X, cursor.Y));

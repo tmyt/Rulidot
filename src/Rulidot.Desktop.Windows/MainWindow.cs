@@ -14,6 +14,7 @@ internal sealed class MainWindow : Window
     private const int MaxLogChars = 200_000;
 
     private readonly CompositorHost _host;
+    private readonly ClipboardBridge _clipboard;
     private readonly GuestSession _session;
     private readonly TextBox _log;
     private readonly TextBlock _status;
@@ -52,6 +53,7 @@ internal sealed class MainWindow : Window
         _host = new CompositorHost(Dispatcher);
         _host.Log += Append;
         _host.WindowsChanged += UpdateStatus;
+        _clipboard = new ClipboardBridge(_host.Compositor, toApps: true, fromApps: true, Append);
         _session = new GuestSession(_host);
         _session.Log += Append;
         _session.Exited += why => Dispatcher.InvokeAsync(() =>
@@ -124,6 +126,7 @@ internal sealed class MainWindow : Window
             e.Cancel = true;
             SetStatus("shutting down");
             _host.CloseAll();
+            _clipboard.Dispose();
             await _session.DisposeAsync();
             Application.Current.Shutdown();
         };

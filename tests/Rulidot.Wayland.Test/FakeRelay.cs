@@ -144,6 +144,10 @@ internal sealed class FakeRelay : ILinkSender, ILinkFrameHandler
         });
     }
 
+    /// <summary>An FDMSG with no wire message (the relay's answer to the compositor, such as a pipe_read's).</summary>
+    public void FdAnswer(uint conn, uint kind, byte[] aux)
+        => Message(m => { m.Add(FrameType.FdMsg); m.U32(conn); m.U32(kind); m.U32(0); m.U32((uint)aux.Length); m.AddRange(aux); });
+
     public void HandleOpen(uint conn, uint handle, uint kind, byte[] bytes)
         => Message(m => { m.Add(FrameType.HandleOpen); m.U32(conn); m.U32(handle); m.U32(kind); m.U32((uint)bytes.Length); m.AddRange(bytes); });
 

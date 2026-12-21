@@ -40,6 +40,8 @@ public sealed class WaylandCompositor : ILinkFrameHandler
     private bool _flushing;
     private uint _serial;
     private uint? _pipeToken;
+    private readonly Dictionary<uint, TaskCompletionSource<byte[]?>> _selectionReads = [];
+    private uint _lastReadId;
     private OutputInfo _output = new();
     private string _keymapLayout = "us";
     private long _commits, _bytesCopied, _protocolErrors;
@@ -125,6 +127,19 @@ public sealed class WaylandCompositor : ILinkFrameHandler
     /// <summary>The link went away (the relay disconnected).</summary>
     public event Action? LinkDetached;
 
+    /// <summary>
+    /// An app set the selection (copied): its mime types. <see cref="ReadSelectionAsync"/> reads it, while it is the
+    /// selection.
+    /// </summary>
+    public event Action<IReadOnlyList<string>>? AppSelectionChanged;
+
+    /// <summary>
+    /// Whether the link's relay bridges the selection for the host (FEATURE selection_cache): only then does
+    /// <see cref="ReadSelectionAsync"/> read anything, and do apps that paste <see cref="SetHostSelection"/>'s
+    /// selection get its bytes.
+    /// </summary>
+    public bool SelectionBridged => _features.Contains(LinkFeature.SelectionCache);
+
     public OutputInfo Output
     {
         get => _output;
@@ -191,6 +206,8 @@ public sealed class WaylandCompositor : ILinkFrameHandler
             _handles.Clear();
             _builder.Take();
             _link = null;
+            foreach (var read in _selectionReads.Values) read.TrySetResult(null);
+            _selectionReads.Clear();
         }
         Log("link detached");
         LinkDetached?.Invoke();
@@ -248,6 +265,11 @@ public sealed class WaylandCompositor : ILinkFrameHandler
 
     void ILinkFrameHandler.OnFdMsg(uint conn, uint kind, ReadOnlySpan<byte> wire, ReadOnlySpan<byte> aux)
     {
+        if (kind == FdKind.PipeRead)
+        {
+            OnSelectionRead(aux);
+            return;
+        }
         if (!_clients.TryGetValue(conn, out var client))
         {
             if (kind == FdKind.Pipe && aux.Length >= 4) ClosePipe(conn, BinaryPrimitives.ReadUInt32LittleEndian(aux));
@@ -590,6 +612,67 @@ public sealed class WaylandCompositor : ILinkFrameHandler
         Span<byte> aux = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(aux, token);
         _builder.FdMsg(conn, FdKind.Pipe, [], aux);
+    }
+
+    /// <summary>Answers a parked receive with <paramref name="bytes"/>: the relay writes them and closes the pipe.</summary>
+    internal void WritePipe(WaylandClient client, uint token, ReadOnlySpan<byte> bytes)
+    {
+        _builder.Wire(client.ConnectionId, client.Events.Written);
+        client.Events.Clear();
+        byte[] aux = new byte[4 + bytes.Length];
+        BinaryPrimitives.WriteUInt32LittleEndian(aux, token);
+        bytes.CopyTo(aux.AsSpan(4));
+        _builder.FdMsg(client.ConnectionId, FdKind.Pipe, [], aux);
+    }
+
+    // ---- The host's side of the selection ----
+
+    /// <summary>
+    /// Offers the host's own selection (its clipboard) to apps, in place of theirs: the bytes of each mime type.
+    /// Null takes the host's selection back (an app's selection is left as it is).
+    /// </summary>
+    public void SetHostSelection(IReadOnlyList<KeyValuePair<string, byte[]>>? payloads)
+    {
+        using (Batch()) DataDevices.SetHostSelection(payloads is null ? null : new HostSelection(payloads));
+    }
+
+    /// <summary>
+    /// Reads the apps' selection as <paramref name="mime"/>: its bytes, or null (no app's selection with that type, a
+    /// relay that does not bridge selections, more than <paramref name="maxBytes"/>, the app did not answer within
+    /// the relay's 5 seconds, or the link went away).
+    /// </summary>
+    public Task<byte[]?> ReadSelectionAsync(string mime, int maxBytes = 16 << 20)
+    {
+        if (_link is null || !SelectionBridged
+            || DataDevices.Selection is not WlDataSource { IsDestroyed: false, Client.IsClosed: false } source
+            || !source.MimeTypes.Contains(mime)) return Task.FromResult<byte[]?>(null);
+        uint id = ++_lastReadId;
+        if (id == 0) id = ++_lastReadId;
+        var read = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _selectionReads[id] = read;
+        using (Batch()) source.SendToHost(mime, id, (uint)maxBytes);
+        return read.Task;
+    }
+
+    internal void OnAppSelection(WlDataSource source)
+    {
+        string[] mimes = [.. source.MimeTypes];
+        QueueNotice(() => AppSelectionChanged?.Invoke(mimes));
+    }
+
+    /// <summary>The relay's answer to a read: u32 read_id ++ u32 status ++ the bytes (status 0: all of them).</summary>
+    private void OnSelectionRead(ReadOnlySpan<byte> aux)
+    {
+        if (aux.Length < 8)
+        {
+            Log($"link: a pipe_read answer of {aux.Length} bytes");
+            return;
+        }
+        uint id = BinaryPrimitives.ReadUInt32LittleEndian(aux);
+        uint status = BinaryPrimitives.ReadUInt32LittleEndian(aux[4..]);
+        if (!_selectionReads.Remove(id, out var read)) return;
+        if (status != 0) Log($"selection read {id}: {status switch { 1 => "too large", 2 => "timed out", _ => "failed" }}");
+        read.TrySetResult(status == 0 ? aux[8..].ToArray() : null);
     }
 
     // ---- Batching: queued configures and notices, one link message per call ----

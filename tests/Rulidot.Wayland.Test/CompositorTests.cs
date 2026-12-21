@@ -314,6 +314,102 @@ public class CompositorTests
         Assert.Contains(relay.Events, e => e.Conn == 2 && e.FdKind == FdKind.Pipe && e.ObjectId == 0 && e.Aux!.SequenceEqual(token));
     }
 
+    /// <summary>An app with a data device and a window that has the keyboard.</summary>
+    private static FakeRelay ConnectWithDataDevice(bool selectionCache)
+    {
+        var relay = new FakeRelay();
+        if (selectionCache) relay.Feature(LinkFeature.SelectionCache, []);
+        relay.Open(Conn);
+        relay.Request(Conn, relay.Begin(1, 1).UInt(Registry));
+        var g = relay.Globals(Conn, Registry);
+        Bind(relay, Conn, g, "wl_compositor", 6, WlCompositorId);
+        Bind(relay, Conn, g, "xdg_wm_base", 6, WmBase);
+        Bind(relay, Conn, g, "wl_seat", 9, Seat);
+        Bind(relay, Conn, g, "wl_data_device_manager", 3, 7);
+        relay.Request(Conn, relay.Begin(7, 1).UInt(8).UInt(Seat)); // get_data_device
+        CreateToplevel(relay);
+        relay.Compositor.SetKeyboardFocus(relay.Compositor.Toplevels.Single().Surface);
+        return relay;
+    }
+
+    private static byte[] U32s(params uint[] values)
+    {
+        var bytes = new byte[values.Length * 4];
+        for (int i = 0; i < values.Length; i++) BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(i * 4), values[i]);
+        return bytes;
+    }
+
+    [Fact]
+    public void TheHostsSelectionIsOfferedAndItsBytesGoToTheRelay()
+    {
+        var relay = ConnectWithDataDevice(selectionCache: true);
+        byte[] text = "copied\r\non the host"u8.ToArray();
+        relay.Compositor.SetHostSelection([new("text/plain;charset=utf-8", text)]);
+        uint offer = relay.Single(Conn, 8, 0).Args.ReadUInt();
+        Assert.Equal("text/plain;charset=utf-8", relay.Single(Conn, offer, 0).Args.ReadNonNullString());
+        Assert.Equal(offer, relay.To(Conn, 8, 5).Last().Args.ReadObject());
+
+        // The receive's pipe is answered with the bytes (token ++ bytes), which the relay writes
+        relay.FdRequest(Conn, FdKind.Pipe, relay.Begin(offer, 1).String("text/plain;charset=utf-8"), U32s(99));
+        var answer = Assert.Single(relay.Events, e => e.FdKind == FdKind.Pipe && e.ObjectId == 0);
+        Assert.Equal([.. U32s(99), .. text], answer.Aux!);
+
+        // Another type: EOF
+        relay.FdRequest(Conn, FdKind.Pipe, relay.Begin(offer, 1).String("image/png"), U32s(100));
+        Assert.Contains(relay.Events, e => e.FdKind == FdKind.Pipe && e.ObjectId == 0 && e.Aux!.SequenceEqual(U32s(100)));
+    }
+
+    [Fact]
+    public void TheHostReadsAnAppsSelectionThroughTheRelay()
+    {
+        var relay = ConnectWithDataDevice(selectionCache: true);
+        relay.Compositor.SetHostSelection([new("text/plain;charset=utf-8", [1])]);
+        IReadOnlyList<string>? copied = null;
+        relay.Compositor.AppSelectionChanged += mimes => copied = mimes;
+        relay.Request(Conn, relay.Begin(7, 0).UInt(60)); // create_data_source
+        relay.Request(Conn, relay.Begin(60, 0).String("text/plain;charset=utf-8"));
+        relay.Request(Conn, relay.Begin(60, 0).String("application/x.winewayland.tag"));
+        relay.Request(Conn, relay.Begin(8, 1).UInt(60).UInt(0)); // set_selection
+        Assert.Equal(["text/plain;charset=utf-8", "application/x.winewayland.tag"], copied);
+
+        // pipe_read: the source is asked to send (the relay makes the pipe), aux = read_id ++ max_bytes
+        var read = relay.Compositor.ReadSelectionAsync("text/plain;charset=utf-8", 1000);
+        var send = relay.Single(Conn, 60, 1);
+        Assert.Equal(FdKind.PipeRead, send.FdKind);
+        Assert.Equal("text/plain;charset=utf-8", send.Args.ReadNonNullString());
+        uint id = BinaryPrimitives.ReadUInt32LittleEndian(send.Aux!);
+        Assert.Equal(1000u, BinaryPrimitives.ReadUInt32LittleEndian(send.Aux!.AsSpan(4)));
+        Assert.False(read.IsCompleted);
+        relay.FdAnswer(Conn, FdKind.PipeRead, [.. U32s(id, 0), .. "from the app"u8]);
+        Assert.Equal("from the app"u8.ToArray(), read.Result!);
+
+        // A failed read (status 2: timed out) and a type the app does not offer read nothing
+        var late = relay.Compositor.ReadSelectionAsync("text/plain;charset=utf-8");
+        uint lateId = BinaryPrimitives.ReadUInt32LittleEndian(relay.To(Conn, 60, 1).Last().Aux!);
+        relay.FdAnswer(Conn, FdKind.PipeRead, U32s(lateId, 2));
+        Assert.Null(late.Result);
+        Assert.Null(relay.Compositor.ReadSelectionAsync("image/png").Result);
+    }
+
+    [Fact]
+    public void ARelayWithoutTheSelectionCacheGetsNoHostSelectionBytes()
+    {
+        var relay = ConnectWithDataDevice(selectionCache: false);
+        Assert.False(relay.Compositor.SelectionBridged);
+        relay.Compositor.SetHostSelection([new("text/plain;charset=utf-8", "x"u8.ToArray())]);
+        uint offer = relay.Single(Conn, 8, 0).Args.ReadUInt();
+        // An older relay would park the pipe forever on bytes it does not take: the receive is closed (EOF)
+        relay.FdRequest(Conn, FdKind.Pipe, relay.Begin(offer, 1).String("text/plain;charset=utf-8"), U32s(7));
+        var answer = Assert.Single(relay.Events, e => e.FdKind == FdKind.Pipe && e.ObjectId == 0);
+        Assert.Equal(U32s(7), answer.Aux!);
+
+        relay.Request(Conn, relay.Begin(7, 0).UInt(60));
+        relay.Request(Conn, relay.Begin(60, 0).String("text/plain;charset=utf-8"));
+        relay.Request(Conn, relay.Begin(8, 1).UInt(60).UInt(0));
+        Assert.Null(relay.Compositor.ReadSelectionAsync("text/plain;charset=utf-8").Result);
+        Assert.Empty(relay.To(Conn, 60, 1));
+    }
+
     [Fact]
     public void ClosingTheConnectionDestroysTheWindow()
     {

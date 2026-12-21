@@ -27,11 +27,30 @@ internal sealed class WlDataDeviceManager(WaylandClient client, uint id, uint ve
     }
 }
 
-internal sealed class WlDataSource(WaylandClient client, uint id, uint version) : Resource(client, id, version)
+/// <summary>What a selection offers: an app's <see cref="WlDataSource"/>, or the host's <see cref="HostSelection"/>.</summary>
+internal interface ISelectionSource
+{
+    IReadOnlyList<string> MimeTypes { get; }
+}
+
+/// <summary>
+/// The host's own selection (its clipboard), offered to apps like an app's: the bytes of each mime type, written into
+/// a receive's pipe by the relay.
+/// </summary>
+internal sealed class HostSelection(IReadOnlyList<KeyValuePair<string, byte[]>> payloads) : ISelectionSource
+{
+    public IReadOnlyList<string> MimeTypes { get; } = [.. payloads.Select(p => p.Key).Distinct()];
+
+    public byte[]? Bytes(string mime) => payloads.FirstOrDefault(p => p.Key == mime).Value;
+}
+
+internal sealed class WlDataSource(WaylandClient client, uint id, uint version) : Resource(client, id, version), ISelectionSource
 {
     public override string Interface => "wl_data_source";
 
     public List<string> MimeTypes { get; } = [];
+
+    IReadOnlyList<string> ISelectionSource.MimeTypes => MimeTypes;
 
     internal override void Dispatch(ushort opcode, ref WireReader args)
     {
@@ -56,6 +75,16 @@ internal sealed class WlDataSource(WaylandClient client, uint id, uint version) 
         Span<byte> aux = stackalloc byte[4];
         BinaryPrimitives.WriteUInt32LittleEndian(aux, token);
         Compositor.SendFdMessage(Client, FdKind.Pipe, wire, aux);
+    }
+
+    /// <summary>send(mime, fd) for the host's read <paramref name="readId"/>: the relay makes the pipe and reads it.</summary>
+    public void SendToHost(string mime, uint readId, uint maxBytes)
+    {
+        var wire = Event(1).String(mime).End();
+        Span<byte> aux = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt32LittleEndian(aux, readId);
+        BinaryPrimitives.WriteUInt32LittleEndian(aux[4..], maxBytes);
+        Compositor.SendFdMessage(Client, FdKind.PipeRead, wire, aux);
     }
 
     public void Cancelled()
@@ -94,7 +123,7 @@ internal sealed class WlDataDevice(WaylandClient client, uint id, uint version) 
     }
 
     /// <summary>Introduces an offer of the selection (data_offer, its mime types, selection) or clears it.</summary>
-    public void SendSelection(WlDataSource? source)
+    public void SendSelection(ISelectionSource? source)
     {
         if (source is null)
         {
@@ -110,11 +139,11 @@ internal sealed class WlDataDevice(WaylandClient client, uint id, uint version) 
     internal override void OnDestroyed() => Client.DataDevices.Remove(this);
 }
 
-internal sealed class WlDataOffer(WaylandClient client, uint id, uint version, WlDataSource source) : Resource(client, id, version)
+internal sealed class WlDataOffer(WaylandClient client, uint id, uint version, ISelectionSource source) : Resource(client, id, version)
 {
     public override string Interface => "wl_data_offer";
 
-    public WlDataSource Source { get; } = source;
+    public ISelectionSource Source { get; } = source;
 
     internal override void Dispatch(ushort opcode, ref WireReader args)
     {
@@ -125,7 +154,9 @@ internal sealed class WlDataOffer(WaylandClient client, uint id, uint version, W
             {
                 string mime = args.ReadNonNullString();
                 if (Compositor.TakePipeToken() is not { } token) break;
-                if (Source is { IsDestroyed: false, Client.IsClosed: false } s && s.MimeTypes.Contains(mime)) s.Send(mime, token);
+                if (Source is WlDataSource { IsDestroyed: false, Client.IsClosed: false } s && s.MimeTypes.Contains(mime)) s.Send(mime, token);
+                // The host's bytes, written by the relay (one that can: else the app would wait for them forever)
+                else if (Source is HostSelection host && host.Bytes(mime) is { } bytes && Compositor.SelectionBridged) Compositor.WritePipe(Client, token, bytes);
                 else Compositor.ClosePipe(Client, token);
                 break;
             }
@@ -140,18 +171,30 @@ internal sealed class WlDataOffer(WaylandClient client, uint id, uint version, W
 
 }
 
-/// <summary>The selection (the clipboard) between apps.</summary>
+/// <summary>The selection (the clipboard) between apps, and the host's.</summary>
 internal sealed class DataDevices(WaylandCompositor compositor)
 {
-    public WlDataSource? Selection { get; private set; }
+    public ISelectionSource? Selection { get; private set; }
 
     public void SetSelection(WaylandClient client, WlDataSource? source)
     {
         if (source == Selection) return;
         var old = Selection;
         Selection = source;
-        old?.Cancelled();
+        (old as WlDataSource)?.Cancelled();
         compositor.Trace($"selection: {(source is null ? "cleared" : $"{client} offers {string.Join(", ", source.MimeTypes)}")}");
+        if (source is not null) compositor.OnAppSelection(source);
+        SendToFocus();
+    }
+
+    /// <summary>The host's selection replaces the apps' (null: the host has none; an app's stays).</summary>
+    public void SetHostSelection(HostSelection? host)
+    {
+        if (host is null && Selection is not HostSelection) return;
+        var old = Selection;
+        Selection = host;
+        (old as WlDataSource)?.Cancelled();
+        compositor.Trace($"selection: {(host is null ? "cleared" : $"the host offers {string.Join(", ", host.MimeTypes)}")}");
         SendToFocus();
     }
 

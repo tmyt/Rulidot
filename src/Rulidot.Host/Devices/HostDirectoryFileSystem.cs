@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.IO.Enumeration;
+using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 
@@ -358,10 +359,15 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
 
     public override ValueTask<ManagedFileSystemStats> GetStatsAsync(CancellationToken cancellationToken)
     {
+        const uint bs = 4096;
+        // Windows: of the directory itself. DriveInfo asks of the drive's root, which a process may not be let open
+        // (an AppContainer's is not) where the directory is its own to use: that answered 0 free, and programs that
+        // check before they write refused to save
+        if (OperatingSystem.IsWindows() && GetDiskFreeSpaceExW(Path.EndsInDirectorySeparator(_root) ? _root : _root + '\\', out ulong available, out ulong total, out ulong free))
+            return new(new ManagedFileSystemStats(total / bs, free / bs, available / bs, bs));
         try
         {
             var drive = new DriveInfo(_root);
-            const uint bs = 4096;
             return new(new ManagedFileSystemStats((ulong)drive.TotalSize / bs, (ulong)drive.TotalFreeSpace / bs, (ulong)drive.AvailableFreeSpace / bs, bs));
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
@@ -369,6 +375,9 @@ internal sealed class HostDirectoryFileSystem : ManagedFileSystem
             return new(new ManagedFileSystemStats(0, 0, 0));
         }
     }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceExW(string directory, out ulong freeBytesAvailable, out ulong totalBytes, out ulong totalFreeBytes);
 
     /// <summary>
     /// An open host file: positional reads and writes on one handle (it survives renames and unlink), and the stream

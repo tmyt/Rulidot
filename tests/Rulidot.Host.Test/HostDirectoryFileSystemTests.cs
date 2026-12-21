@@ -44,6 +44,18 @@ public sealed class HostDirectoryFileSystemTests : IDisposable
 
     private static LinuxErrno ErrnoOf(Action action) => Errno.Of(Assert.ThrowsAny<Exception>(action));
 
+    [Fact]
+    public void StatsAreThoseOfTheDirectorysVolume()
+    {
+        // Of the directory itself on Windows (a process that may not open the drive's root, an AppContainer's, gets them too)
+        var stats = Done(_fs.GetStatsAsync(Ct));
+        var drive = new DriveInfo(_root);
+        Assert.Equal(4096u, stats.BlockSize);
+        Assert.Equal((ulong)drive.TotalSize / 4096, stats.Blocks);
+        Assert.InRange(stats.AvailableBlocks, 1ul, stats.Blocks);
+        Assert.InRange(stats.FreeBlocks, stats.AvailableBlocks, stats.Blocks);
+    }
+
     private ManagedFileInfo Info(string path) => Done(_fs.GetInfoAsync(path, Ct));
 
     [Fact]

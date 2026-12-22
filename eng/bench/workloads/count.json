@@ -1,0 +1,11 @@
+{
+  // Host instructions for each guest instruction of kb in the base shell (RULIDOT_CPU_COUNT=1, -v): the machine code's
+  // own measure, the same in every run but for the kernel's part (docs/guest-cpu-engine.md, Counting host instructions)
+  "id": "count", "set": "engine", "title": "Host instructions a guest instruction (kb, RULIDOT_CPU_COUNT)", "tier": "check",
+  "kind": "host", "handler": "count", "implementations": ["rulidot"], "engines": ["jit"], "rounds": 2,
+  "mounts": { "/in/tools": "input:tools" }, "command": ["/in/tools/kb"], "requires": ["tools"], "timeout": 900,
+  "metrics": {
+    "host-per-guest": { "label": "Host instructions a guest instruction", "exact": true },
+    "host-instructions": { "label": "Host instructions in generated code (millions)", "exact": true }
+  }
+}

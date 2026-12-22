@@ -278,6 +278,7 @@ public class SnapshotTests
         var otherKernel = new KernelSnapshot
         {
             Fingerprint = snapshot.Fingerprint + " (another build)",
+            Memory64 = snapshot.Memory64,
             Memory = snapshot.Memory,
             Devices = snapshot.Devices,
         };

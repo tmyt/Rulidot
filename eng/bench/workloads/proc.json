@@ -1,0 +1,7 @@
+{
+  // Loops of process starts by BusyBox's shell (eng/a64x/bench/os/shell-loops.sh), microseconds a process
+  "id": "proc", "set": "os", "title": "Process starts (BusyBox)", "tier": "standard",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/a64x": "repo:eng/a64x/bench" },
+  "command": ["sh", "/bench/proc.sh", "alpine"], "timeout": 1800,
+  "hidden": ["first.*"]
+}

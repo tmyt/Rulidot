@@ -1,0 +1,8 @@
+{
+  // Redis's server in one container, redis-benchmark in another: over a network between them (net.*), and through the
+  // server's published port by way of the host (port.*)
+  "id": "redis.net", "set": "network", "title": "Redis between containers", "tier": "standard",
+  "kind": "host", "handler": "redis-net", "image": "redis",
+  "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/redis-client.sh"], "requires": ["tools"], "timeout": 900, "threshold": 0.10
+}

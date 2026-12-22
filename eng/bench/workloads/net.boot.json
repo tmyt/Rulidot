@@ -1,0 +1,7 @@
+{
+  "id": "net.boot", "set": "network", "title": "Startup with Ethernet", "tier": "standard",
+  "kind": "host", "handler": "network", "implementations": ["rulidot"], "engines": ["jit"],
+  "metrics": {
+    "boot": { "label": "Machine creation through the first successful command" }
+  }
+}

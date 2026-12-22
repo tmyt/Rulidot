@@ -126,6 +126,8 @@ public sealed record KernelOptions
     /// place. The guest's Wayland relay hands its apps' buffers to the host through it.
     /// </summary>
     public bool EnableShm { get; init; }
+    /// <summary>Offer a keyboard, relative mouse and absolute pointer through Linux evdev.</summary>
+    public bool EnableInput { get; init; }
     /// <summary>
     /// Offer a virtio-gpu device over kwvirtio (<see cref="VirtioGpu"/>; /dev/dri/card0 and renderD128 in the guest),
     /// with this display and, when asked for and the host can, 3D; null for none, and the kernel then registers
@@ -145,7 +147,7 @@ public sealed record KernelOptions
     /// the size of its memory. The kernel needs the <c>virtio_balloon</c> driver; a kernel without it ignores the device.
     /// </summary>
     public bool FreePageReporting { get; init; } = true;
-    /// <summary>The guest's Ethernet device (kwnet), e.g. a <see cref="NetStack"/>; null for no network.</summary>
+    /// <summary>The guest's Ethernet device (rulidot-net), e.g. a <see cref="NetStack"/>; null for no network.</summary>
     public INetworkDevice? Network { get; init; }
     /// <summary>
     /// Offer a sound card (kwsnd, <see cref="SoundDevice"/>: ALSA card 0 and OSS /dev/dsp in the guest) whose playback
@@ -251,6 +253,7 @@ public sealed class KernelHost : IDisposable
     // (SecondaryCpu)
     private readonly List<KernelPart> _parts = [];
     private readonly Dictionary<string, string> _partOptions = [];
+    private readonly KernelHostServices _hostServices = new();
     // An SMP kernel (it imports wasm_cpu_start, and its memory is shared): the CPUs it is offered, the other CPUs it
     // has started, and their copies of the compiled kernel
     private readonly bool _smp;
@@ -291,6 +294,8 @@ public sealed class KernelHost : IDisposable
         _block = new BlockHost(options.Disks, () => Memory, RaiseIrq, Log);
         _vsockDevice = new VsockDevice(options.EnableVsock, () => Memory, RaiseIrq);
         _net = new NetDevice(options.Network, () => Memory, RaiseIrq);
+        _net.RegisterServices(_hostServices);
+        if (options.EnableInput) Input = new VirtualInput(() => Memory, RaiseIrq);
         _shm = new ShmDevice(options.EnableShm, () => Memory, RaiseIrq);
         if (options.Sound is { } sound) _sound = new SoundDevice(sound, () => Memory, Log);
         _virtio = new VirtioHost(() => Memory, RaiseIrq, Log);
@@ -353,7 +358,7 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>What runs the guest's code, in a few words: the kernel's CPU engine and the instruction set of its code. Known once the kernel is loaded.</summary>
-    public string GuestCodeRunner => _parts.Count > 0 ? string.Join("; ", _parts.Select(p => p.Description)) : "nothing (the kernel has no CPU for guest code)";
+    public string GuestCodeRunner => _parts.Count > 0 ? string.Join("; ", _parts.Select(p => p.Description).OfType<string>()) : "nothing (the kernel has no CPU for guest code)";
 
     /// <summary>Whether a kernel is an SMP kernel: one that starts other CPUs (it imports unkernel.wasm_cpu_start), each an instance of it on the one memory.</summary>
     public static bool IsSmpKernel(WasmModule kernel) => kernel.Imports.Any(i => i.Module == "unkernel" && i.Name == "wasm_cpu_start");
@@ -365,6 +370,19 @@ public sealed class KernelHost : IDisposable
     /// keeps the state in static fields, where its code reaches it fastest.
     /// </summary>
     public static WasmStateMode StateModeOf(WasmModule kernel) => IsSmpKernel(kernel) ? WasmStateMode.Argument : WasmStateMode.Static;
+
+    /// <summary>
+    /// How much of its memory's start a kernel never accesses, for the compiler of its code
+    /// (<see cref="WasmCompilerOptions.UnusedLowMemory"/>, which makes its accesses of a structure's fields cheaper
+    /// with it). The kernel is linked at CONFIG_KERNEL_START (arch/wasm; 64 KiB unless configured otherwise: "to
+    /// leave a small area at the beginning of the memory to avoid dangling NULL pointers wreaking too much
+    /// havoc"), and that address is also where its memory begins for it (memory_start, from which the allocators
+    /// have it): nothing of the kernel is below. The module says where that is by where its data begins. At most
+    /// 64 KiB are taken for it, and none of a kernel whose data begins in the first 4 KiB or is not placed by
+    /// constants (<see cref="WasmModule.GetLowestDataAddress"/>).
+    /// </summary>
+    public static long UnusedLowMemoryOf(WasmModule kernel)
+        => kernel.GetLowestDataAddress() is { } lowest and >= 4096 ? (long)Math.Min(lowest, 65536) : 0;
 
     /// <summary>Whether the kernel's CPU for guest code is the one in the kernel's own assembly, and not of an assembly beside it (once the kernel has started).</summary>
     public bool GuestCpuIsOfTheKernelsAssembly => _parts.Count > 0 && _parts.All(p => p.InTheKernelsAssembly);
@@ -435,12 +453,12 @@ public sealed class KernelHost : IDisposable
     }
 
     /// <summary>The parts of an instance of the kernel that is there and has not run: each is told what the machine was asked for.</summary>
-    internal void StartParts(IEnumerable<KernelPart> parts, WasmInstance instance, bool log)
+    internal void StartParts(IEnumerable<KernelPart> parts, WasmInstance instance, int cpu)
     {
         foreach (KernelPart part in parts)
         {
-            part.Start(instance, _partOptions);
-            if (!log) continue;
+            part.Start(instance, _partOptions, _hostServices.For(part.Module, cpu));
+            if (cpu != 0) continue;
             foreach (string note in part.Notes) Log($"[host] {note}");
         }
     }
@@ -486,6 +504,9 @@ public sealed class KernelHost : IDisposable
     /// <summary>The host's end of kwshm, or null when the device is disabled (<see cref="KernelOptions.EnableShm"/>).</summary>
     public ShmDevice? Shm => _shm.Enabled ? _shm : null;
 
+    /// <summary>Virtual evdev input, or null when disabled.</summary>
+    public VirtualInput? Input { get; }
+
     /// <summary>The virtio-gpu device, or null when the kernel is offered none (<see cref="KernelOptions.Gpu"/>).</summary>
     public VirtioGpu? Gpu { get; }
 
@@ -504,7 +525,7 @@ public sealed class KernelHost : IDisposable
     /// <summary>The kernel has kwvirtio and asked for the host's virtio devices.</summary>
     internal bool VirtioProbed => _virtio.Probed;
 
-    /// <summary>Loads a kernel Wasm (unkernel.wasm or vmlinux32.wasm).</summary>
+    /// <summary>Loads a kernel Wasm (unkernel.wasm, vmlinux, or the vmlinux32.wasm that upstream lowers it to).</summary>
     public static KernelHost Load(string path, KernelOptions options)
         => new(WasmModule.OpenFile(path), options);
 
@@ -554,6 +575,38 @@ public sealed class KernelHost : IDisposable
     private static (ReadOnlyMemory<byte>? Initrd, string? CommandLine) BundledBootInPlace(WasmModule module)
         => (module.GetCustomSection("unkernel.initrd")?.Data, module.GetCustomSectionString("unkernel.cmdline"));
 
+    internal static string BootCommandLine(KernelOptions options, string? bundled, int cpus, bool linked)
+    {
+        string cmdline = options.CommandLine ?? bundled ?? "";
+        if (!string.IsNullOrWhiteSpace(options.ExtraCommandLine)) cmdline = $"{cmdline} {options.ExtraCommandLine}".Trim();
+        if (!linked || cpus <= 1 || options.Restore is not null) return cmdline;
+
+        // On Native AOT, short timers can keep CPU 0 below the kernel's 20 ms idle threshold
+        // for hundreds of ms while kwtty waits for the other CPUs. Try a 5 ms idle instead.
+        const string idle = "kw.smp=5000000";
+        if (cmdline.Length == 0) return idle;
+        // Leave room for the caller's entire line and its NUL (arch/wasm COMMAND_LINE_SIZE).
+        if (Encoding.UTF8.GetByteCount(cmdline) + 1 + idle.Length >= 512) return cmdline;
+
+        // Linux accepts double-quoted arguments and passes everything after -- to init.
+        ReadOnlySpan<char> rest = cmdline.AsSpan().TrimStart();
+        while (!rest.IsEmpty)
+        {
+            bool quoted = false;
+            int end = 0;
+            while (end < rest.Length && (quoted || !char.IsWhiteSpace(rest[end])))
+            {
+                if (rest[end] == '"') quoted = !quoted;
+                end++;
+            }
+            var arg = rest[..end].Trim('"');
+            if (arg is "--") break;
+            if (arg.StartsWith("kw.smp=", StringComparison.Ordinal)) return cmdline;
+            rest = rest[end..].TrimStart();
+        }
+        return $"{idle} {cmdline}";
+    }
+
     /// <summary>The module that the kernel linked into the application keeps, when it was saved from the kernel of this length and these digests (<see cref="LinkedKernel.KeptModule"/>).</summary>
     public static WasmModule? LinkedModule(long length, string pieceDigests) => LinkedKernel.KeptModule(length, pieceDigests);
 
@@ -596,17 +649,19 @@ public sealed class KernelHost : IDisposable
         var bundled = BundledBootInPlace(_module);
         ReadOnlyMemory<byte>? initrd = restore is not null ? null : _options.Initrd is { } given ? given : bundled.Initrd;
         if (initrd is { Length: 0 }) initrd = null;
-        string cmdline = _options.CommandLine ?? bundled.CommandLine ?? "";
-        if (!string.IsNullOrWhiteSpace(_options.ExtraCommandLine)) cmdline = $"{cmdline} {_options.ExtraCommandLine}".Trim();
 
         if (!_smp && _options.Cpus > 1) Log($"[host] this kernel is not an SMP kernel: one CPU, not {_options.Cpus}");
         var memImport = _module.Imports.FirstOrDefault(i => i.Kind == ExternalKind.Memory)
             ?? throw new InvalidOperationException("vmlinux must import its memory");
-        if (memImport.Memory!.Limits.Is64)
-            throw new NotSupportedException("the memory64 kernel is not supported; use the lowered vmlinux32.wasm or the bundle");
+        var limits = memImport.Memory!.Limits;
 
-        // The memory first: whether it is guarded decides how the kernel is compiled
+        // The memory first: whether it is guarded decides how the kernel is compiled. A kernel lowered to a 32-bit
+        // memory (vmlinux32.wasm, upstream's bundle) has at most 4 GiB; the memory64 kernel as much as the host gives
         ulong pages = restore is not null ? (ulong)restore.Memory.Size / LinearMemory.PageSize : (ulong)_options.MemoryMiB * 1024 * 1024 / LinearMemory.PageSize;
+        if (pages < limits.Min || (limits.Max is { } max && pages > max))
+            throw new InvalidOperationException(!limits.Is64 && pages > 65536
+                ? $"{pages * LinearMemory.PageSize >> 20} MiB of memory is more than the 4 GiB this kernel can have: its memory is a 32-bit one (more needs the memory64 kernel)"
+                : $"this kernel has from {limits.Min * LinearMemory.PageSize >> 20} MiB to {(limits.Max is { } most ? $"{most * LinearMemory.PageSize >> 20} MiB" : "any amount")} of memory, not {pages * LinearMemory.PageSize >> 20} MiB");
         if (_options.GuardedMemory)
         {
             _memory = LinearMemory.TryAllocateGuarded(pages);
@@ -690,7 +745,7 @@ public sealed class KernelHost : IDisposable
             // keeps are data that the executable rehydrates at every start, before Main)
             if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported)
                 throw new PlatformNotSupportedException("this process can neither load nor compile a kernel (Native AOT): it runs the one linked into it");
-            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module) };
+            var compilerOptions = (_options.CompilerOptions ?? new WasmCompilerOptions()) with { GuardedMemory = _memory.IsGuarded, StateMode = StateModeOf(_module), UnusedLowMemory = UnusedLowMemoryOf(_module) };
             if (_options.SplitKernelFunctions) compilerOptions = compilerOptions with { SplitFunctions = compilerOptions.SplitFunctions ?? FunctionSplitOptions.OutsideLoops };
             another = () => WasmCompiler.Compile(_module, compilerOptions);
             if (compilerOptions.StateMode == WasmStateMode.Argument)
@@ -706,6 +761,7 @@ public sealed class KernelHost : IDisposable
         var compile = sw.Elapsed - parse;
         StartTrace.Mark(precompiled ? "kernel: assembly loaded" : "kernel: compiled");
 
+        string cmdline = BootCommandLine(_options, bundled.CommandLine, Cpus, _linked);
         var args = string.IsNullOrEmpty(cmdline) ? new[] { "vmlinux" } : ["vmlinux", cmdline];
         var files = new Dictionary<string, ReadOnlyMemory<byte>>();
         if (initrd is { } ramfs) files["initrd"] = ramfs;
@@ -720,7 +776,7 @@ public sealed class KernelHost : IDisposable
         _instance = WasmInstance.Instantiate(compiled, imports);
         StartTrace.Mark("kernel: instance made");
         _partOptions[ClockOption] = MonotonicClockText();
-        StartParts(_parts, _instance, log: true);
+        StartParts(_parts, _instance, cpu: 0);
         StartTrace.Mark("kernel: instantiated");
         _irqAddr = (ulong)Convert.ToInt64(_instance.GetGlobal("wasm_host_irqs"));
         DeliverPendingIrqs();
@@ -798,6 +854,7 @@ public sealed class KernelHost : IDisposable
         Vsock?.Shutdown();
         ManagedDevices?.Stop(result.Reason);
         _net.Close();
+        Input?.Close();
         _shm.Close();
         _sound?.Close();
         _wake.Set();
@@ -1100,6 +1157,7 @@ public sealed class KernelHost : IDisposable
         {
             Fingerprint = Banner ?? "",
             Cpus = Cpus,
+            Memory64 = _module.IsMemory64,
             // (every task is parked here, each on a thread of its CPU's switcher; the idle tasks are on the CPUs' own)
             Tasks = (_tasks?.ParkedCount ?? 0) + Secondaries.Sum(cpu => cpu.Tasks?.ParkedCount ?? 0),
             Memory = SnapshotMemory.Copy(Memory, free, freeBits, out long freeBytes),
@@ -1114,6 +1172,7 @@ public sealed class KernelHost : IDisposable
                     ? vsock with { Mounts = mounts ? fileServer!.Save() : vsock.Mounts, Commands = CommandSnapshots?.Invoke() ?? [] }
                     : null,
                 Network = _net.SaveState(),
+                Input = Input?.SaveState(),
                 Shm = _shm.SaveState(),
                 Balloon = _balloon is not null ? new BalloonSnapshot(_virtio.SaveState(_balloonIndex), _balloon.Actual) : null,
                 Sound = _sound?.SaveState(),
@@ -1192,10 +1251,12 @@ public sealed class KernelHost : IDisposable
     {
         if (snapshot.Cpus != Cpus)
             throw new SnapshotException($"snapshot: the snapshot has {snapshot.Cpus} CPU{(snapshot.Cpus == 1 ? "" : "s")}, this machine has {Cpus}{(_smp ? "" : " (the kernel is not an SMP kernel)")}");
+        if (snapshot.Memory64 != _module.IsMemory64)
+            throw new SnapshotException($"snapshot: the snapshot is of a kernel with a {(snapshot.Memory64 ? "64" : "32")}-bit memory, this machine's kernel has a {(_module.IsMemory64 ? "64" : "32")}-bit one");
         if (DiskSnapshots.Mismatch(snapshot.Disks, _options.Disks) is { } disks) throw new SnapshotException($"snapshot: {disks}");
         var network = _options.Network;
         if (snapshot.Devices.Mismatch(_options.EnableVsock, network is not null, network is not null ? network.MacAddress : default, _options.EnableShm,
-            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true) is { } devices)
+            _options.FreePageReporting, sound: _sound is not null, soundIn: _sound?.HasCapture == true, input: Input is not null) is { } devices)
             throw new SnapshotException($"snapshot: {devices}");
         if (_options.Gpu is not null) throw new SnapshotException("snapshot: the snapshot has no graphics card, but this machine is given one");
         if (_options.ManagedDevices is not null) throw new SnapshotException("snapshot: the snapshot has no managed devices, but this machine is given some");
@@ -1252,6 +1313,7 @@ public sealed class KernelHost : IDisposable
             _vsockDevice.KeepConnections(vsock.Mounts.Select(m => (m.Connection.RemotePort, m.Connection.LocalPort)));
         }
         if (snapshot.Devices.Network is { } network) _net.RestoreState(network);
+        if (snapshot.Devices.Input is { } input) Input!.RestoreState(input);
         _sound?.RestoreState(snapshot.Devices.Sound, snapshot.Devices.SoundIn);
         if (snapshot.Devices.Shm is { } shm) _shm.RestoreState(shm);
         if (snapshot.Devices.Balloon is { } balloon && _balloon is not null)
@@ -1298,11 +1360,13 @@ public sealed class KernelHost : IDisposable
         imports.AddFunction(M, "wasm_driver_vsock_recv", new Func<long, int, int>(_vsockDevice.Receive));
         imports.AddFunction(M, "wasm_driver_vsock_keep", new Func<int, int, int>(_vsockDevice.Keep));
 
-        // kwnet
-        imports.AddFunction(M, "wasm_driver_net_init", new Func<long, long>(_net.Init));
-        imports.AddFunction(M, "wasm_driver_net_send", new Func<long, long, long>(_net.Send));
-        imports.AddFunction(M, "wasm_driver_net_rx_len", new Func<long>(_net.RxLength));
-        imports.AddFunction(M, "wasm_driver_net_recv", new Func<long, long, long>(_net.Receive));
+        // Only CPU 0 serves device imports. With no input, StubMissingImports supplies -ENODEV.
+        if (Input is { } input)
+        {
+            imports.AddFunction(M, "wasm_driver_input_init", new Func<long>(static () => 0));
+            imports.AddFunction(M, "wasm_driver_input_read", new Func<long, long, long>(input.Read));
+            imports.AddFunction(M, "wasm_driver_input_state", new Action<int>(input.State));
+        }
 
         // kwshm
         imports.AddFunction(M, "wasm_driver_shm_init", new Func<int, int>(_shm.Init));

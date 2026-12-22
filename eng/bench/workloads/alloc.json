@@ -1,0 +1,10 @@
+{
+  // What the host's runtime allocated and collected while the base shell ran a few loops (RULIDOT_PROFILE=1)
+  "id": "alloc", "set": "engine", "title": "The host's allocations (RULIDOT_PROFILE)", "tier": "check",
+  "kind": "host", "handler": "alloc", "implementations": ["rulidot"], "rounds": 2,
+  "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "env": { "BENCH_ONLY": "loop sort true" }, "command": ["sh", "/bench/shell.sh"], "requires": ["tools"], "timeout": 900,
+  "threshold": 0.10,
+  "metrics": { "allocated": { "label": "Allocated by the host's runtime" }, "gc.collections": { "label": "Collections" } },
+  "hidden": ["gc.paused", "cpu"]
+}

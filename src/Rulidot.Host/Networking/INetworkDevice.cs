@@ -1,7 +1,7 @@
 namespace Rulidot.Networking;
 
 /// <summary>
-/// The host end of the guest's kwnet Ethernet device: it exchanges raw Ethernet frames with the guest.
+/// The host end of the guest's rulidot-net Ethernet device: it exchanges raw Ethernet frames with the guest.
 /// <see cref="NetStack"/> is the built-in implementation (a user-mode NAT); another implementation could bridge the
 /// frames elsewhere.
 /// </summary>

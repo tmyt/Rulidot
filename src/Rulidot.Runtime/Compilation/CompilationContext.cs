@@ -30,6 +30,21 @@ internal sealed class CompilationContext
     public FunctionSplitOptions? Split { get; init; }
     /// <summary>The memory has guard pages behind it: accesses are not bounds-checked.</summary>
     public bool GuardedMemory { get; init; }
+    /// <summary>
+    /// A guarded memory64's address mask (<see cref="LinearMemory.AddressMask"/>), which a method that accesses memory
+    /// loads into a local at its entry with the memory's base.
+    /// </summary>
+    public required FieldInfo MemMaskField { get; init; }
+    /// <summary>The bytes at the memory's start that the module never accesses (<see cref="WasmCompilerOptions.UnusedLowMemory"/>).</summary>
+    public long UnusedLowMemory { get; init; }
+    /// <summary>The module's memory is a memory64 one: addresses are i64.</summary>
+    public bool Memory64 => _memory64 ??= Module.IsMemory64;
+    private bool? _memory64;
+    /// <summary>The type of a memory address: i64 for a memory64, else i32.</summary>
+    public ValType AddressType => Memory64 ? ValType.I64 : ValType.I32;
+    /// <summary>The module's table is a table64 one: call_indirect's index is an i64.</summary>
+    public bool Table64 => _table64 ??= Module.IsTable64;
+    private bool? _table64;
     /// <summary>The module's memory is a shared one (the threads proposal): only such a memory can be waited on.</summary>
     public bool SharedMemory => _sharedMemory ??=
         Module.Imports.FirstOrDefault(i => i.Memory is not null)?.Memory!.Limits.Shared ?? (Module.Memories.Count > 0 && Module.Memories[0].Limits.Shared);

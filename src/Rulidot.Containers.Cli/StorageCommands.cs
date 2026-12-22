@@ -12,10 +12,12 @@ internal static class StorageCommands
     // ---- Mount flags ----
 
     /// <summary><c>--mount type=bind|volume|tmpfs,source=...,target=...[,readonly][,tmpfs-size=...][,tmpfs-mode=...]</c>.</summary>
-    public static ContainerMount ParseMount(string text)
+    /// <param name="resolve">Resolve a bind's host path; false keeps it as written (a bundle's options, read when it runs).</param>
+    /// <param name="bundle">A bundle's: a bind takes <c>relative-to=cwd|exe|home</c>, where its relative source is from.</param>
+    public static ContainerMount ParseMount(string text, bool resolve = true, bool bundle = false)
     {
         string type = "volume";
-        string? source = null, target = null;
+        string? source = null, target = null, relativeTo = null;
         bool readOnly = false;
         var tmpfs = new List<string>();
         foreach (string field in text.Split(','))
@@ -32,13 +34,15 @@ internal static class StorageCommands
                 case "tmpfs-size": tmpfs.Add("size=" + value); break;
                 case "tmpfs-mode": tmpfs.Add("mode=" + value); break;
                 case "consistency" or "bind-propagation" or "volume-nocopy" or "volume-driver": break;
+                case "relative-to" when bundle && value is "cwd" or "exe" or "home": relativeTo = value; break;
+                case "relative-to" when bundle: throw new FormatException($"relative-to={value} in '{text}': cwd, exe or home");
                 default: throw new FormatException($"unexpected key '{key}' in '{text}'");
             }
         }
         if (target is null) throw new FormatException($"target is required in --mount {text}");
         return type switch
         {
-            "bind" when source is { Length: > 0 } => ContainerMount.Bind(Path.GetFullPath(source), target, readOnly),
+            "bind" when source is { Length: > 0 } => ContainerMount.Bind(resolve ? ResolveBindSource(source, relativeTo) : source, target, readOnly),
             "bind" => throw new FormatException($"source is required for a bind mount: {text}"),
             "volume" => ContainerMount.Volume(source is { Length: > 0 } ? source : null, target, readOnly),
             "tmpfs" => new ContainerMount(ContainerMountType.Tmpfs, null, target, readOnly, tmpfs.Count > 0 ? string.Join(',', tmpfs) : null),
@@ -47,6 +51,14 @@ internal static class StorageCommands
     }
 
     /// <summary><c>--tmpfs PATH[:OPTIONS]</c>.</summary>
+    // A bind's host path from where relative-to says: the current directory (as Docker), the executable's, or the user's home
+    private static string ResolveBindSource(string source, string? relativeTo) => relativeTo switch
+    {
+        "exe" => Path.GetFullPath(source, Path.GetDirectoryName(Environment.ProcessPath ?? AppContext.BaseDirectory)!),
+        "home" => Path.GetFullPath(source, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)),
+        _ => Path.GetFullPath(source),
+    };
+
     public static ContainerMount ParseTmpfs(string text)
     {
         int colon = text.IndexOf(':');

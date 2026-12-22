@@ -145,6 +145,67 @@ public sealed class WasmModule
 
     public IEnumerable<Import> FunctionImports => Imports.Where(i => i.Kind == ExternalKind.Function);
 
+    /// <summary>The limits of the module's memory, imported or its own; null: it has none.</summary>
+    public Limits? MemoryLimits => Imports.FirstOrDefault(i => i.Memory is not null)?.Memory!.Limits ?? (Memories.Count > 0 ? Memories[0].Limits : null);
+
+    /// <summary>
+    /// Whether the module's memory is a 64-bit one (memory64): its addresses, the operands of memory.size, memory.grow
+    /// and the bulk memory instructions and its data segments' offsets are i64.
+    /// </summary>
+    public bool IsMemory64 => MemoryLimits?.Is64 == true;
+
+    /// <summary>The limits of the module's table, imported or its own; null: it has none.</summary>
+    public Limits? TableLimits => Imports.FirstOrDefault(i => i.Table is not null)?.Table!.Limits ?? (Tables.Count > 0 ? Tables[0].Limits : null);
+
+    /// <summary>Whether the module's table is a 64-bit one (table64): call_indirect's index and its element segments' offsets are i64.</summary>
+    public bool IsTable64 => TableLimits?.Is64 == true;
+
+    /// <summary>
+    /// The lowest address at which the module's data is put when it is instantiated: the least offset of its active
+    /// data segments, and for passive ones the least destination of their memory.init in the start function, which
+    /// is how a module of a shared memory places its data (wasm-ld's __wasm_init_memory: constants all). A linker
+    /// lays a program's data out upwards from where the program begins, so this tells where that is. Null: the
+    /// module has no data, or puts some where this does not see (an offset that is no constant, a passive segment
+    /// that the start function does not place by constants, a module read without its code).
+    /// </summary>
+    public ulong? GetLowestDataAddress()
+    {
+        ulong? lowest = null;
+        var passive = new HashSet<int>();
+        for (int i = 0; i < Data.Count; i++)
+        {
+            var segment = Data[i];
+            if (segment.Mode != SegmentMode.Active)
+            {
+                passive.Add(i);
+                continue;
+            }
+            if (segment.Offset.Kind is not (ConstExprKind.I32Const or ConstExprKind.I64Const)) return null;
+            ulong offset = segment.Offset.Kind == ConstExprKind.I32Const ? (uint)segment.Offset.Value : (ulong)segment.Offset.Value;
+            lowest = Math.Min(lowest ?? ulong.MaxValue, offset);
+        }
+        if (passive.Count == 0) return lowest;
+
+        if (StartFunction is not { } start || start < ImportedFunctionCount || start - ImportedFunctionCount >= Bodies.Count) return null;
+        // memory.init's operands are the destination, the offset in the segment and the count: three constants before it
+        var reader = new InstructionReader(Bodies[start - ImportedFunctionCount].Code.Span);
+        Instruction a = default, b = default, c = default; // the three instructions before the one read
+        while (reader.Read(out var ins))
+        {
+            if (ins.Opcode == 0xFC08)
+            {
+                bool constants = a.Opcode is 0x41 or 0x42 && b.Opcode == 0x41 && c.Opcode == 0x41
+                    && b.Offset > a.Offset && c.Offset > b.Offset;
+                if (!constants) return null;
+                ulong destination = a.Opcode == 0x41 ? (uint)a.Imm : (ulong)a.Imm;
+                lowest = Math.Min(lowest ?? ulong.MaxValue, destination);
+                passive.Remove((int)ins.Imm);
+            }
+            (a, b, c) = (b, c, ins);
+        }
+        return passive.Count == 0 ? lowest : null;
+    }
+
     private int[]? _funcTypeIndices;
     private GlobalType[]? _globalTypes;
 

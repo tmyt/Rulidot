@@ -1,0 +1,207 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mayuki Sawatari <noreply@example.invalid>
+Date: Sun, 20 Dec 2026 16:10:00 +0000
+Subject: [PATCH] fake-llvm: a wasm64 kernel's memory of up to 1 TiB
+
+The wrapper links every wasm64 module with --max-memory=16 GiB, a usual
+limit of a JavaScript engine. Rulidot's host has no such limit: it gives
+the memory64 kernel the memory a machine is given, which is what the
+kernel takes for its RAM, and refuses more than the module's maximum. The
+maximum is 1 TiB, past what the host's hypervisors map (KVM up to the
+CPU's physical address width, 512 GiB on most) and what a guest is given.
+---
+ kernel/tools/fake-llvm/clang           | 7 +++++--
+ kernel/tools/fake-llvm/ld.lld          | 7 +++++--
+ kernel/tools/fake-llvm/llvm-ar         | 7 +++++--
+ kernel/tools/fake-llvm/llvm-nm         | 7 +++++--
+ kernel/tools/fake-llvm/llvm-objcopy    | 7 +++++--
+ kernel/tools/fake-llvm/llvm-objdump    | 7 +++++--
+ kernel/tools/fake-llvm/llvm-ranlib     | 7 +++++--
+ kernel/tools/fake-llvm/llvm-readelf    | 7 +++++--
+ kernel/tools/fake-llvm/llvm-strip      | 7 +++++--
+ kernel/tools/fake-llvm/llvm-wrapper.py | 7 +++++--
+ 10 files changed, 50 insertions(+), 20 deletions(-)
+
+diff --git a/kernel/tools/fake-llvm/clang b/kernel/tools/fake-llvm/clang
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/clang
++++ b/kernel/tools/fake-llvm/clang
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/ld.lld b/kernel/tools/fake-llvm/ld.lld
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/ld.lld
++++ b/kernel/tools/fake-llvm/ld.lld
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-ar b/kernel/tools/fake-llvm/llvm-ar
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-ar
++++ b/kernel/tools/fake-llvm/llvm-ar
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-nm b/kernel/tools/fake-llvm/llvm-nm
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-nm
++++ b/kernel/tools/fake-llvm/llvm-nm
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-objcopy b/kernel/tools/fake-llvm/llvm-objcopy
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-objcopy
++++ b/kernel/tools/fake-llvm/llvm-objcopy
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-objdump b/kernel/tools/fake-llvm/llvm-objdump
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-objdump
++++ b/kernel/tools/fake-llvm/llvm-objdump
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-ranlib b/kernel/tools/fake-llvm/llvm-ranlib
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-ranlib
++++ b/kernel/tools/fake-llvm/llvm-ranlib
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-readelf b/kernel/tools/fake-llvm/llvm-readelf
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-readelf
++++ b/kernel/tools/fake-llvm/llvm-readelf
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-strip b/kernel/tools/fake-llvm/llvm-strip
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-strip
++++ b/kernel/tools/fake-llvm/llvm-strip
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+diff --git a/kernel/tools/fake-llvm/llvm-wrapper.py b/kernel/tools/fake-llvm/llvm-wrapper.py
+index f9489ee..0090c8c 100755
+--- a/kernel/tools/fake-llvm/llvm-wrapper.py
++++ b/kernel/tools/fake-llvm/llvm-wrapper.py
+@@ -10,8 +10,11 @@ import os
+ from pathlib import Path
+ 
+ MAX_MEMORY_WASM32 = 1 << 32
+-# 1 << 64 does not work but 1 << 34 should do as 16 GB is an usual runtime limit anyway.
+-MAX_MEMORY_WASM64 = 1 << 34
++# 1 << 64 does not work. 16 GB is a usual limit of a JavaScript engine, but
++# not of every host: the maximum of the kernel's memory is 1 TiB, and a host
++# gives it the memory it has (the memory's size, not this maximum, is what
++# the kernel takes for its RAM).
++MAX_MEMORY_WASM64 = 1 << 40
+ 
+ 
+ def rewrite_triple(original_args):
+-- 
+2.43.0
+

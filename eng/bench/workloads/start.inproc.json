@@ -1,0 +1,12 @@
+{
+  // docs/perf/startup: in one process, the first machine, three more, a snapshot of the fourth and three restores
+  "id": "start.inproc", "set": "start-up", "dataset": "startup", "title": "Start-up", "tier": "standard",
+  "kind": "host", "handler": "inproc", "timeout": 900,
+  "metrics": {
+    "first": { "label": "In process: the first machine's start to its first result" },
+    "warm": { "label": "In process: a machine's start to its first result (2nd–4th machine, median)" },
+    "exec": { "label": "In process: a program in a running machine (median)" },
+    "snapshot": { "label": "In process: a snapshot" },
+    "restore": { "label": "In process: a restore to its first result (median)" }
+  }
+}

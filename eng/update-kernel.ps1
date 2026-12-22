@@ -1,8 +1,8 @@
 # Saves kernel/unkernel.cil.dll and kernel/unkernel.smp.cil.dll again: the repository's kernel (kernel/unkernel.wasm,
 # built by eng/build-kernel.sh) and the SMP kernel that file carries as a patch, which several CPUs run, each
 # compiled to CIL by this checkout's Rulidot.Runtime, for a guarded memory, and with the kernel's CPU for guest
-# code (kernel/cpu, as this checkout builds it) put into the same assembly: the kernel and its CPU are one file.
-# Run it after eng/build-kernel.sh, or when Rulidot.Runtime or kernel/cpu has changed and the saved assemblies
+# code (kernel/cpu) and its input and network drivers (kernel/modules) in the same assembly.
+# Run it after eng/build-kernel.sh, or when the runtime or a built-in module has changed and the saved assemblies
 # should be current again (the integration tests TheRepositorysKernelAssemblyIsCurrent,
 # TheRepositorysSmpKernelAssemblyIsCurrent and TheRepositorysKernelAssembliesHoldTheKernelsCpu report stale ones). It refuses
 # a kernel file that is not the one upstream/manifest.json names (kernel.sha256), and puts nothing into kernel/ that is
@@ -31,32 +31,19 @@ try {
     dotnet run --file (Join-Path $root 'eng/kernel-runtime.cs')
     if ($LASTEXITCODE -ne 0) { throw "the kernel's assemblies would not be saved on the projects' TargetFramework's .NET (above)" }
     New-Item -ItemType Directory -Path $saved | Out-Null
-    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release -- --kernel $wasm --save-assembly (Join-Path $saved 'unkernel.cil.dll') --cpu-in-assembly
-    if ($LASTEXITCODE -ne 0) { throw "saving the kernel assembly failed ($LASTEXITCODE)" }
-    dotnet run --project (Join-Path $root 'src/Rulidot.Cli') -c Release --no-build -- --kernel $wasm --cpus 2 --save-assembly (Join-Path $saved 'unkernel.smp.cil.dll') --cpu-in-assembly
-    if ($LASTEXITCODE -ne 0) { throw "saving the SMP kernel's assembly failed ($LASTEXITCODE)" }
-    # The kernel's CPU for guest code (kernel/cpu, as the build above laid it beside the application) into each:
-    # the kernel and its CPU are one file (ILRepack, a tool of the build alone: .config/dotnet-tools.json)
-    $bin = Join-Path $root 'src/Rulidot.Cli/bin/Release/net10.0'
-    $last = (dotnet --list-runtimes | Where-Object { $_ -like 'Microsoft.NETCore.App *' } | Select-Object -Last 1) -split ' '
-    $runtime = Join-Path $last[2].Trim('[', ']') $last[1]
-    # (ILRepack names the assembly after its output's file without the extension, and the saved assembly is named as
-    # its file, extension and all: so the output is NAME.one, and becomes NAME once it is checked)
     $names = 'unkernel.cil.dll', 'unkernel.smp.cil.dll'
     Push-Location $root
     try {
         dotnet tool restore
-        foreach ($name in $names) {
-            $out = Join-Path $saved "$name.one"
-            dotnet tool run ilrepack "/out:$out" "/lib:$runtime" "/lib:$bin" (Join-Path $saved $name) (Join-Path $bin 'Rulidot.Kernel.Cpu.dll') | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "putting the kernel's CPU into $name failed ($LASTEXITCODE)" }
-        }
+        if ($LASTEXITCODE -ne 0) { throw "restoring ILRepack failed ($LASTEXITCODE)" }
+        dotnet run --project eng/kernel-modules -c Release -- --standard --output $saved
+        if ($LASTEXITCODE -ne 0) { throw "linking the CPU module failed ($LASTEXITCODE)" }
     }
     finally { Pop-Location }
-    $merged = $names | ForEach-Object { Join-Path $saved "$_.one" }
+    $merged = $names | ForEach-Object { Join-Path $saved $_ }
     dotnet run --file (Join-Path $root 'eng/kernel-runtime.cs') -- @merged
     if ($LASTEXITCODE -ne 0) { throw "the kernel's assemblies are not saved on the projects' TargetFramework's .NET (above): kernel/ is as it was" }
-    foreach ($name in $names) { Move-Item -Force (Join-Path $saved "$name.one") (Join-Path $root "kernel/$name") }
+    foreach ($name in $names) { Move-Item -Force (Join-Path $saved $name) (Join-Path $root "kernel/$name") }
     # The profile of the Native AOT executables (eng/LinkedKernel.targets), counted on the assemblies just saved: the
     # workloads run the build that the publish compiles, which links them
     dotnet run --file (Join-Path $root 'eng/aot-pgo.cs') -c Release

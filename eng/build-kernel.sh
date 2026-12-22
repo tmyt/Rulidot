@@ -1,20 +1,19 @@
 #!/usr/bin/env bash
 # Builds the repository's kernel, kernel/unkernel.wasm, from source: upstream unkernel at the commit pinned in
 # upstream/manifest.json (kernel.commit) with kernel/patches/*.patch applied, built by upstream's own
-# kernel/build.sh (the UP kernel and the SMP kernel, lowered to a 32-bit memory and table), and bundled by
-# upstream's own bundler with the base initramfs, the command line and the data disk template of the pinned
-# upstream release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
+# kernel/build.sh (the UP kernel and the SMP kernel: wasm64 modules, of a memory64 and a table64, which this
+# script optimizes as upstream's lowering to a 32-bit memory does, without the lowering), and bundled by
+# upstream's bundler with the base initramfs (X.Org labels updated), command line and data disk template of the
+# pinned release (release.bundle, fetched by eng/fetch-unkernel.sh) and the patch that turns the UP kernel into
 # the SMP one, which several CPUs run. It then records the file's SHA-256 and the kernel's banner in
 # upstream/manifest.json. Run eng/update-kernel.sh after it (kernel/unkernel.cil.dll and unkernel.smp.cil.dll) and
 # commit kernel/ and upstream/manifest.json.
 #
 #   eng/build-kernel.sh [WORK]    WORK: where upstream is cloned and built (default: artifacts/kernel-build)
 #
-# The kernel has no kwemu in it. Upstream links its emulator of the guest's CPU into the kernel; this kernel is
-# linked with kernel/cpu/kw_emu.c in its place (upstream's KWEMU=), in which the functions of the kernel's contract
-# with its CPU (include/kw_emu.h) are calls of imports, and the imports are the kernel's CPU of kernel/cpu, which is
-# no part of the Wasm (docs/guest-cpu-engine.md). Neither kwemu nor Zig is used. kernel/patches has what is
-# changed of upstream for it: the size of a CPU's block in the contract's header.
+# The .NET 10 module linker generates the Linux ABI from the patched include/kw_emu.h, then adds
+# the CPU, input and network control exports to each kernel. Upstream's KWEMU and KWEMU_SMP select
+# those generated archives. No emulator or Zig build is needed.
 #
 # Linux only. It needs what upstream's ./setup.sh --check asks of a kernel build but Zig: clang >= 21 with clang++,
 # ld.lld and the llvm-* tools, cmake, ninja, gcc, make, flex, bison, bc, m4, perl, python3, git, curl, and Node.js
@@ -73,18 +72,22 @@ if [[ -e "$ksrc/.git" ]] && git -C "$ksrc" rev-parse -q --verify kw-arm64-user >
   git -C "$ksrc" branch -q -M kw-arm64-user kw-arm64-user-old
 fi
 
-# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux and vmlinux32.wasm) and the
-# SMP kernel of the same tree. No base initramfs is built here, so upstream's script makes no bundle.
-# The kernel's end of its CPU in kwemu's place: a library for each kernel (the kernel's link names its
-# libraries twice, which an object by itself does not bear), the SMP kernel's with the features its shared
-# memory asks of every object. The headers are upstream's (the contract, include/kw_emu.h)
-end="$root/kernel/cpu/kw_emu.c"
-cc=(clang --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$end")
-rm -rf "$work/kw_emu" && mkdir -p "$work/kw_emu/up" "$work/kw_emu/smp"
-"${cc[@]}" -o "$work/kw_emu/up/kw_emu.o"
-"${cc[@]}" -matomics -mbulk-memory -o "$work/kw_emu/smp/kw_emu.o"
-llvm-ar rcsD "$work/kw_emu/up/libkw_emu.a" "$work/kw_emu/up/kw_emu.o"
-llvm-ar rcsD "$work/kw_emu/smp/libkw_emu.a" "$work/kw_emu/smp/kw_emu.o"
+# The toolchain and the kernel tree when they are missing, then the UP kernel (vmlinux, and the vmlinux32.wasm that
+# upstream lowers it to, which is not used) and the SMP kernel of the same tree. No base initramfs is built here, so
+# upstream's script makes no bundle.
+# The module linker generates the CPU imports. Linux links archives twice, so use a library
+# for each variant and enable the features required by the SMP kernel's shared memory.
+dotnet build "$root/eng/kernel-modules" -c Release
+linker=(dotnet "$root/eng/kernel-modules/bin/Release/net10.0/KernelModules.dll")
+abi="$work/cpu-module"
+mkdir -p "$abi/up" "$abi/smp"
+"${linker[@]}" --emit-cpu "$src/include/kw_emu.h" "$abi/imports.c"
+cc=(clang --target=wasm64-unknown-unknown -O2 -ffreestanding -fno-builtin -nostdlib -Wall -Werror -I "$src/include" -c "$abi/imports.c")
+"${cc[@]}" -o "$abi/up/imports.o"
+"${cc[@]}" -matomics -mbulk-memory -o "$abi/smp/imports.o"
+for variant in up smp; do
+  llvm-ar rcsD "$abi/$variant/libcpu.a" "$abi/$variant/imports.o"
+done
 # The build's number in the kernel's banner (#<12 hex digits>, which a snapshot is matched against). Upstream
 # makes it of the kernel tree and of kwemu's sources, which are not in this kernel: here it is made of upstream's
 # commit, Rulidot's patches to it, the Linux patch series, the wasm-ld patches, the compiler and the kernel's
@@ -96,25 +99,41 @@ export KBUILD_BUILD_VERSION="${KBUILD_BUILD_VERSION:-$({
   cat "$src"/kernel/patches/llvm/*.patch | sha256sum
   cat "$root"/kernel/patches/*.patch | sha256sum
   clang --version | head -1
-  sha256sum < "$end"
+  sha256sum < "$abi/imports.c"
+  cat "$root"/eng/kernel-modules/*.cs | sha256sum
+  cat "$root"/kernel/modules/{*.cs,Input/*.cs,Net/*.cs,*.csproj} | sha256sum
 } | sha256sum | cut -c1-12)}"
 # The kernel's release (uname -r, and the banner's "Linux version ...") names the commit of this repository it was
 # built from: 7.3.8-rulidot-g<12 hex digits of HEAD>, with -dirty when the kernel's sources here (kernel/patches,
-# kernel/cpu/kw_emu.c, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
+# kernel/modules, eng/kernel-modules, this script) differ from HEAD. Not Rulidot's version: that is decided when a release is
 # made, after the kernel was built and committed, and a kernel goes into several releases unchanged. Linux appends
 # it to its version in place of the "+" it appends without one (CONFIG_LOCALVERSION_AUTO is off). LOCALVERSION in
 # the environment takes precedence, even empty (for 7.3.8 alone).
 if [[ -z "${LOCALVERSION+set}" ]]; then
   LOCALVERSION="-rulidot-g$(git -C "$root" rev-parse --short=12 HEAD)"
-  git -C "$root" diff --quiet HEAD -- kernel/patches kernel/cpu/kw_emu.c eng/build-kernel.sh || LOCALVERSION+="-dirty"
+  git -C "$root" diff --quiet HEAD -- kernel/patches kernel/modules eng/kernel-modules eng/build-kernel.sh || LOCALVERSION+="-dirty"
 fi
 export LOCALVERSION
 echo "kernel release: <Linux version>$LOCALVERSION"
-(cd "$src" && export KWEMU="$work/kw_emu/up/libkw_emu.a" KWEMU_SMP="$work/kw_emu/smp/libkw_emu.a" &&
+(cd "$src" && export KWEMU="$abi/up/libcpu.a" KWEMU_SMP="$abi/smp/libcpu.a" &&
   kernel/build.sh kernel && kernel/build.sh smp)
 git -C "$ksrc" config rulidot.series "$series"
-vmlinux="$src/vendor/build/kernel/vmlinux32.wasm"
-smp="$src/vendor/build/kernel-smp/vmlinux32.wasm"
+
+# The kernels as upstream builds them, wasm64 modules whose memory is a memory64 (and whose table is a table64): only
+# a memory64 can be larger than 4 GiB. Upstream lowers each to a 32-bit memory and table for the engines without
+# memory64 (vmlinux32.wasm: wasm-opt --memory64-lowering --table64-lowering -O2); Rulidot's host runs a memory64 of
+# any size, its guarded memory masking an address where the lowered kernel wraps it to 32 bits (docs/architecture.md,
+# Guarded memory). The same wasm-opt optimizes them as the lowering does, the name section kept, without lowering
+# them (the pinned Binaryen that upstream's lowering fetched, or WASM_OPT), and the module linker links the built-in
+# modules into the optimized ones
+wasm_opt="${WASM_OPT:-$src/vendor/toolchain/binaryen/bin/wasm-opt}"
+[[ -x "$wasm_opt" ]] || { echo "no wasm-opt at $wasm_opt (upstream's kernel/build.sh binaryen fetches it; or set WASM_OPT)" >&2; exit 1; }
+"$wasm_opt" "$src/vendor/build/kernel/vmlinux" -g -O2 -o "$abi/up/vmlinux.wasm"
+"$wasm_opt" "$src/vendor/build/kernel-smp/vmlinux" -g -O2 -o "$abi/smp/vmlinux.wasm"
+vmlinux="$abi/up/kernel.wasm"
+smp="$abi/smp/kernel.wasm"
+"${linker[@]}" --link-builtins "$abi/up/vmlinux.wasm" "$vmlinux"
+"${linker[@]}" --link-builtins "$abi/smp/vmlinux.wasm" "$smp"
 
 # The pinned release's bundle, for the parts of it that go with the distro images of that release
 bundle="$work/upstream-unkernel.wasm"
@@ -152,15 +171,31 @@ bundle, out = sys.argv[1:3]
 found = dict(custom_sections(open(bundle, "rb").read()))
 for name in ("initrd", "cmdline", "datadisk"):
     if "unkernel." + name not in found: sys.exit(f"{bundle}: no unkernel.{name} section")
-    open(f"{out}/{name}", "wb").write(found["unkernel." + name])
+    data = found["unkernel." + name]
+    if name == "initrd":
+        # The pinned initramfs is a newc archive. Keep the X.Org identifiers in sync with
+        # evdev without changing file sizes, archive offsets or the /dev/input/eventN paths.
+        path = b"kw/layer/etc/X11/xorg.conf.d/20-kw-input.conf\0"
+        pos = data.index(path)
+        header = data[pos - 110:pos]
+        if not header.startswith(b"070701"): sys.exit("unexpected X.Org config header in initramfs")
+        size = int(header[54:62], 16)  # c_filesize
+        start = (pos + len(path) + 3) & ~3
+        config = data[start:start + size]
+        for device in (b"keyboard", b"mouse", b"tablet"):
+            old = b'Identifier "kwinput ' + device + b'"'
+            if config.count(old) != 1: sys.exit(f"unexpected X.Org input configuration for {device!r}")
+            config = config.replace(old, b'Identifier "Rulidot ' + device + b'"')
+        if len(config) != size: sys.exit("X.Org input configuration changed size")
+        data = data[:start] + config + data[start + size:]
+    open(f"{out}/{name}", "wb").write(data)
 EOF
 
-# Upstream's bundler puts them into the new kernel as they are (the initramfs and the template are gzipped
-# already), and adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
+# Upstream's bundler adds the patch that turns the UP kernel into the SMP kernel (unkernel.kernel.smp.kwpatch, which
 # Rulidot applies for several CPUs). It refuses kernels that are not the two builds of one tree. The release
 # bundle's own patch is left out: it fits only the kernel it was made from.
 node "$src/kernel/tools/bundle.mjs" "$vmlinux" "$parts/initrd" -o "$out" --no-gzip --cmdline "$(cat "$parts/cmdline")" \
-  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$work/up.kwpatch"
+  --datadisk "$parts/datadisk" --smp "$smp" --smp-patch "$abi/up.kwpatch"
 
 sha=$(sha256sum "$out" | cut -d' ' -f1)
 banner=$(LC_ALL=C grep -a -o 'Linux version [ -~]*' "$vmlinux" | head -1)

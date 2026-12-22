@@ -70,8 +70,8 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 
 | Option | Description |
 |---|---|
-| `--kernel PATH` | Path to `unkernel.wasm` (bundle) or `vmlinux32.wasm`. Default: `RULIDOT_KERNEL`, else `kernel/unkernel.wasm` beside the tool or in the repository. A saved `unkernel.cil.dll` next to it is used when current |
-| `--mem MiB` | Guest memory in MiB (default: `256`) |
+| `--kernel PATH` | Path to `unkernel.wasm` (bundle), `vmlinux` (wasm64) or `vmlinux32.wasm` (lowered to a 32-bit memory, at most 4 GiB). Default: `RULIDOT_KERNEL`, else `kernel/unkernel.wasm` beside the tool or in the repository. A saved `unkernel.cil.dll` next to it is used when current |
+| `--mem MiB` | Guest memory in MiB (default: `256`; at most 1 TiB with the bundled memory64 kernel, 4 GiB with a `vmlinux32.wasm`). The host's memory is taken as the guest touches it |
 | `--append "ARGS"` | Kernel command line (default: the bundled one) |
 | `--initrd FILE\|none` | Initramfs image (default: the bundled one) |
 | `--distro NAME\|FILE\|none` | Distro image: `alpine` (default), `debian`, an image file, or `none` for the BusyBox base shell. Named images are downloaded once and cached |
@@ -115,7 +115,7 @@ rulidot --data data.img --mount work:/work --restore alpine.snap --exec 'cat /tm
 | `--hypervisor-mode latency\|efficiency` | Hypervisor execution mode: `latency` (vCPU stays entered on a dedicated core while guest runs; fastest) or `efficiency` (exits per syscall/fault; no spinning core). Default: `RULIDOT_HYPERVISOR_MODE`, else `latency` |
 | `--precompile` | Run the kernel precompiled to native ReadyToRun code with `crossgen2` (~10 s on first run, then cached per kernel). Optimizes all kernel functions regardless of size and speeds up boot |
 | `--no-kernel-split` | Compile every kernel function as a single CIL method (by default, oversized functions are split so CoreCLR's JIT can optimize them; `--precompile` always compiles them whole) |
-| `--checked-memory` | Bounds-check every guest memory access (slower). By default, 8 GiB of guard address space is reserved behind guest memory for unchecked accesses (an out-of-bounds kernel/JIT bug causes an access violation instead of a trap exit) |
+| `--checked-memory` | Bounds-check every guest memory access (slower). By default, guard address space is reserved behind guest memory for unchecked accesses (the memory's size rounded up to a power of two, at least 4 GiB, plus 4 GiB: 8 GiB for up to 4 GiB of memory), and the kernel's addresses are masked to it (an out-of-bounds kernel/JIT bug causes an access violation instead of a trap exit) |
 
 ### Automation, Snapshots & Diagnostics
 

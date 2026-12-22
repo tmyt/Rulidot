@@ -1,0 +1,7 @@
+{
+  // BusyBox's shell and tools (docs/perf/workloads/shell.sh with eng/a64x/bench/os/shell-work.sh), the second round
+  "id": "shell", "set": "cpu", "title": "Shell workloads (alpine BusyBox)", "tier": "check",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/shell.sh"], "requires": ["tools"], "timeout": 1800,
+  "hidden": ["first.*"]
+}

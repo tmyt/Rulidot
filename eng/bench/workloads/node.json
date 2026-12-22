@@ -1,0 +1,9 @@
+{
+  // Node.js (eng/a64x/bench/node): bench.js twice, and npm, crypto, zlib, compile, workers out of the check tier
+  "id": "node", "set": "runtimes", "title": "Node.js 22 (node:22-alpine)", "tier": "check",
+  "image": "node", "memory": 1024,
+  "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools", "/a64x": "repo:eng/a64x/bench" },
+  "command": ["sh", "/bench/node.sh"], "requires": ["tools"], "timeout": 1800,
+  "metrics": { "bench": { "label": "bench.js (2nd run)" } },
+  "hidden": ["first.*"]
+}

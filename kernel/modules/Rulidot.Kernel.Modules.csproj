@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Module authors only reference this API. It has no CPU or host dependency. -->
+  <PropertyGroup>
+    <PackageLicenseExpression>GPL-2.0-only</PackageLicenseExpression>
+    <DefaultItemExcludes>$(DefaultItemExcludes);cpu/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <Import Project="../SourceHash.targets" />
+
+  <Target Name="AddModuleSourceHash" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_ModuleHashedSource Include="**/*.cs" Exclude="$(DefaultItemExcludes);$(DefaultExcludesInProjectFolder)" />
+      <_ModuleHashedSource Include="$(MSBuildProjectFullPath)" />
+    </ItemGroup>
+    <ComputeRulidotSourceHash Root="$(MSBuildProjectDirectory)" Files="@(_ModuleHashedSource)">
+      <Output TaskParameter="Hash" PropertyName="ModuleSourceHash" />
+    </ComputeRulidotSourceHash>
+    <WriteLinesToFile File="$(IntermediateOutputPath)Module.SourceHash.g.cs" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="namespace Rulidot.Kernel.Modules%3B;internal static class ModuleSources { public const string SourceHash = &quot;$(ModuleSourceHash)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(IntermediateOutputPath)Module.SourceHash.g.cs" />
+      <FileWrites Include="$(IntermediateOutputPath)Module.SourceHash.g.cs" />
+    </ItemGroup>
+  </Target>
+
+</Project>

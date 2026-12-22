@@ -1,0 +1,8 @@
+{
+  // 400 MB taken in the guest and given back, then 8 s for free page reporting (virtio_balloon) to return it to the host
+  "id": "memory.reclaim", "set": "memory", "title": "Memory: given back to the host", "tier": "standard",
+  "image": "alpine", "memory": 1024, "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/memory.sh", "reclaim"], "requires": ["tools"], "timeout": 300,
+  "metrics": { "mem.peak": { "label": "Peak memory of the process tree" }, "mem.last": { "label": "Memory at the end (after 8 s)" } },
+  "hidden": ["done"]
+}

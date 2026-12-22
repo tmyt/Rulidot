@@ -1,0 +1,7 @@
+{
+  // libvpx's VP9 encoder, 24 frames of Foreman, one thread (docs/perf, VP9 video encoding): UABAL, UABDL and more
+  "id": "vp9", "set": "simd", "title": "VP9 encoding (libvpx 1.15, 24 frames)", "tier": "standard",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/vp9": "repo:artifacts/vp9" },
+  "command": ["sh", "/bench/vp9.sh"], "requires": ["vp9"], "timeout": 1800,
+  "hidden": ["first.*"]
+}

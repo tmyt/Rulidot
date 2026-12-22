@@ -13,8 +13,8 @@ internal sealed class WasmModuleBuilder
     private readonly List<byte[]> _imports = [];
     private int _importedFunctions;
     private readonly List<(int Type, ValType[] Locals, Action<Code> Body)> _functions = [];
-    private (uint Min, uint? Max, bool Shared)? _memory;
-    private (uint Min, uint? Max)? _table;
+    private (ulong Min, ulong? Max, bool Shared, bool Is64)? _memory;
+    private (uint Min, uint? Max, bool Is64)? _table;
     private readonly List<byte[]> _globals = [];
     private readonly List<byte[]> _exports = [];
     private readonly List<byte[]> _elements = [];
@@ -45,6 +45,13 @@ internal sealed class WasmModuleBuilder
         return this;
     }
 
+    /// <summary>A memory64 to import: its addresses are i64.</summary>
+    public WasmModuleBuilder ImportMemory64(string module, string name, ulong min, ulong? max = null, bool shared = false)
+    {
+        _imports.Add(new Bytes().Name(module).Name(name).Byte(0x02).Limits64(min, max, shared).ToArray());
+        return this;
+    }
+
     public WasmModuleBuilder ImportTable(string module, string name, uint min, uint? max = null)
     {
         _imports.Add(new Bytes().Name(module).Name(name).Byte(0x01).Byte(0x70).Limits(min, max).ToArray());
@@ -53,13 +60,27 @@ internal sealed class WasmModuleBuilder
 
     public WasmModuleBuilder Memory(uint min, uint? max = null, bool shared = false)
     {
-        _memory = (min, max, shared);
+        _memory = (min, max, shared, false);
+        return this;
+    }
+
+    /// <summary>A memory64 of the module's own: its addresses are i64 (and so are its data segments' offsets: <see cref="ActiveData64"/>).</summary>
+    public WasmModuleBuilder Memory64(ulong min, ulong? max = null, bool shared = false)
+    {
+        _memory = (min, max, shared, true);
         return this;
     }
 
     public WasmModuleBuilder Table(uint min, uint? max = null)
     {
-        _table = (min, max);
+        _table = (min, max, false);
+        return this;
+    }
+
+    /// <summary>A table64: call_indirect's index is an i64 (and so are its element segments' offsets: <see cref="Elements64"/>).</summary>
+    public WasmModuleBuilder Table64(uint min, uint? max = null)
+    {
+        _table = (min, max, true);
         return this;
     }
 
@@ -96,9 +117,25 @@ internal sealed class WasmModuleBuilder
         return this;
     }
 
+    /// <summary>An active element segment of a table64, whose offset is an i64.</summary>
+    public WasmModuleBuilder Elements64(long offset, params int[] functions)
+    {
+        var e = new Bytes().U32(0).Raw(new Code().I64(offset).End().ToArray()).U32((uint)functions.Length);
+        foreach (var f in functions) e.U32((uint)f);
+        _elements.Add(e.ToArray());
+        return this;
+    }
+
     public WasmModuleBuilder ActiveData(int offset, byte[] bytes)
     {
         _data.Add(new Bytes().U32(0).Raw(new Code().I32(offset).End().ToArray()).U32((uint)bytes.Length).Raw(bytes).ToArray());
+        return this;
+    }
+
+    /// <summary>An active data segment of a memory64, whose offset is an i64.</summary>
+    public WasmModuleBuilder ActiveData64(long offset, byte[] bytes)
+    {
+        _data.Add(new Bytes().U32(0).Raw(new Code().I64(offset).End().ToArray()).U32((uint)bytes.Length).Raw(bytes).ToArray());
         return this;
     }
 
@@ -139,8 +176,8 @@ internal sealed class WasmModuleBuilder
         }).ToList());
         Section(m, 2, _imports);
         Section(m, 3, _functions.Select(f => new Bytes().U32((uint)f.Type).ToArray()).ToList());
-        if (_table is { } table) Section(m, 4, [new Bytes().Byte(0x70).Limits(table.Min, table.Max).ToArray()]);
-        if (_memory is { } memory) Section(m, 5, [new Bytes().Limits(memory.Min, memory.Max, memory.Shared).ToArray()]);
+        if (_table is { } table) Section(m, 4, [(table.Is64 ? new Bytes().Byte(0x70).Limits64(table.Min, table.Max) : new Bytes().Byte(0x70).Limits(table.Min, table.Max)).ToArray()]);
+        if (_memory is { } memory) Section(m, 5, [(memory.Is64 ? new Bytes().Limits64(memory.Min, memory.Max, memory.Shared) : new Bytes().Limits((uint)memory.Min, (uint?)memory.Max, memory.Shared)).ToArray()]);
         Section(m, 6, _globals);
         Section(m, 7, _exports);
         if (_start is { } start) RawSection(m, 8, new Bytes().U32((uint)start).ToArray());
@@ -191,6 +228,17 @@ internal class Bytes
         return this;
     }
 
+    public Bytes U64(ulong v)
+    {
+        do
+        {
+            byte b = (byte)(v & 0x7F);
+            v >>= 7;
+            _bytes.Add(v != 0 ? (byte)(b | 0x80) : b);
+        } while (v != 0);
+        return this;
+    }
+
     public Bytes S64(long v)
     {
         while (true)
@@ -211,6 +259,10 @@ internal class Bytes
 
     public Bytes Limits(uint min, uint? max, bool shared = false)
         => max is { } m ? Byte((byte)(shared ? 0x03 : 0x01)).U32(min).U32(m) : Byte(0x00).U32(min);
+
+    /// <summary>The limits of a memory64 or a table64 (flag 4), with 64-bit bounds.</summary>
+    public Bytes Limits64(ulong min, ulong? max, bool shared = false)
+        => max is { } m ? Byte((byte)(shared ? 0x07 : 0x05)).U64(min).U64(m) : Byte(0x04).U64(min);
 
     public byte[] ToArray() => [.. _bytes];
 }
@@ -265,6 +317,9 @@ internal sealed class Code : Bytes
 
     public Code Load(byte opcode, int offset = 0, int alignLog2 = 0) { Byte(opcode); U32((uint)alignLog2); U32((uint)offset); return this; }
     public Code Store(byte opcode, int offset = 0, int alignLog2 = 0) => Load(opcode, offset, alignLog2);
+
+    /// <summary>A load or store of a memory64, whose offset may be past 32 bits.</summary>
+    public Code Access64(byte opcode, ulong offset, int alignLog2 = 0) { Byte(opcode); U32((uint)alignLog2); U64(offset); return this; }
 
     /// <summary>An instruction with the 0xFC prefix.</summary>
     public Code Fc(int sub, params int[] immediates)

@@ -22,6 +22,18 @@
   </ItemGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Containers.Test" />
+  </ItemGroup>
+
+  <!-- The notices a bundle shows (rulic bundle: a bundle has nothing beside it, and the kernel in it is GPL-2.0) -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\LICENSE" LogicalName="notices/LICENSE" Visible="false" />
+    <EmbeddedResource Include="..\..\THIRD-PARTY.md" LogicalName="notices/THIRD-PARTY.md" Visible="false" />
+    <EmbeddedResource Include="..\..\kernel\COPYING" LogicalName="notices/COPYING" Visible="false" />
+    <EmbeddedResource Include="..\..\kernel\SOURCE.md" LogicalName="notices/SOURCE.md" Visible="false" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\Rulidot.Containers\Rulidot.Containers.csproj" />
     <ProjectReference Include="..\Rulidot.Containers.DockerApi\Rulidot.Containers.DockerApi.csproj" />
   </ItemGroup>

@@ -37,6 +37,12 @@ internal sealed record SandboxOptions
     /// </summary>
     public IReadOnlyList<string> Layers { get; init; } = [];
 
+    /// <summary>
+    /// The image's layers as stretches of one file instead of <see cref="Layers"/> (a bundle's, in its executable):
+    /// the file and each layer's position and length in it, lowest first. Attached as <see cref="Layers"/> are.
+    /// </summary>
+    public (string File, IReadOnlyList<(long Position, long Length)> Layers)? LayersInFile { get; init; }
+
     /// <summary>The machine network's transport (owned by the sandbox); default: this machine's sockets.</summary>
     public INetworkBackend? NetworkBackend { get; init; }
 }
@@ -166,7 +172,10 @@ internal sealed class Sandbox : IAsyncDisposable
     public Task CommandEnded => _ended.Task;
 
     /// <summary>The ports forwarded from the host, by container port.</summary>
-    public IReadOnlyList<PortForward> Forwards => _forwards;
+    public IReadOnlyList<PortForward> Forwards
+    {
+        get { lock (_forwards) return [.. _forwards]; }
+    }
 
     /// <summary>
     /// Makes a sandbox's machine and waits for its agent: booted, or, with <see cref="SandboxOptions.Templates"/>,
@@ -181,14 +190,18 @@ internal sealed class Sandbox : IAsyncDisposable
         {
             string kernel = options.KernelPath ?? LinuxMachine.FindKernel()
                 ?? throw new FileNotFoundException("unkernel.wasm was not found: set RULIDOT_KERNEL, reference the Rulidot.Kernel package (kernel/unkernel.wasm beside the application), or run from the repository (kernel/unkernel.wasm)");
-            int maxVolumes = options.Layers.Count > 0 ? 14 : 15;
+            bool hasLayers = options.Layers.Count > 0 || options.LayersInFile is not null;
+            int maxVolumes = hasLayers ? 14 : 15;
             if (options.Volumes.Count > maxVolumes)
-                throw new ContainerException($"a container has at most {maxVolumes} volumes (a machine has 16 disks{(options.Layers.Count > 0 ? ", and its image's layers take one" : "")})");
+                throw new ContainerException($"a container has at most {maxVolumes} volumes (a machine has 16 disks{(hasLayers ? ", and its image's layers take one" : "")})");
             bool newDisk = !File.Exists(options.DiskPath);
             bool[] fresh = [.. options.Volumes.Select(v => !File.Exists(v))];
             var templates = options.Templates;
             // (with templates, a disk of one size whatever the image's layers take: the template's placeholder is of that shape)
-            LayerDisk? layerDisk = options.Layers.Count > 0 ? new LayerDisk(options.Layers, templates is null ? 0 : SandboxDefaults.LayersCapacity) : null;
+            long layersCapacity = templates is null ? 0 : SandboxDefaults.LayersCapacity;
+            LayerDisk? layerDisk = options.Layers.Count > 0 ? new LayerDisk(options.Layers, layersCapacity)
+                : options.LayersInFile is var (layerFile, inFile) ? OpenLayersInFile(layerFile, inFile, layersCapacity)
+                : null;
             if (layerDisk is not null) disks.Add(layerDisk);
 
             // The template is read (or made) while the disks are: it is known by the disks' shapes, which are known
@@ -285,6 +298,21 @@ internal sealed class Sandbox : IAsyncDisposable
             }
             foreach (var disk in disks) disk.Dispose();
             options.NetworkBackend?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>A disk of the layers that are stretches of one file, which is opened once for all of them.</summary>
+    private static LayerDisk OpenLayersInFile(string path, IReadOnlyList<(long Position, long Length)> layers, long minimumCapacity)
+    {
+        var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, FileOptions.RandomAccess);
+        try
+        {
+            return new LayerDisk([.. layers.Select(l => (file, l.Position, l.Length))], [file], minimumCapacity);
+        }
+        catch
+        {
+            file.Dispose();
             throw;
         }
     }
@@ -695,6 +723,22 @@ internal sealed class Sandbox : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// Makes the container's root of the image's layers (<see cref="SandboxOptions.Layers"/> or
+    /// <see cref="SandboxOptions.LayersInFile"/>) under the overlay whose upper directory is on the container's disk,
+    /// or keeps the one the disk has of this image from before. There is no unpacking here: a machine without the
+    /// image's layers is refused.
+    /// </summary>
+    public async Task PrepareLayersRootAsync(string imageId, CancellationToken cancellationToken)
+    {
+        if (_layers is not var (device, offsets)) throw new InvalidOperationException("the machine has no disk of the image's layers");
+        switch (await PrepareAsync($"root\t{imageId}\t{device}\t{string.Join('\t', offsets)}", cancellationToken))
+        {
+            case "kept" or "made": return;
+            case var other: throw new ContainerException($"preparing the container's root: the agent said \"{other}\"");
+        }
+    }
+
     /// <summary>A layer's whiteouts as agent lines: <c>d PATH</c> and <c>o DIR</c> before it is unpacked, <c>r PATH</c> after.</summary>
     private static (string Before, string After) ReadWhiteouts(ImageService images, ImageLayer layer)
     {
@@ -723,8 +767,42 @@ internal sealed class Sandbox : IAsyncDisposable
     public PortForward Forward(int hostPort, int containerPort, IPAddress bindAddress)
     {
         var forward = _machine.ForwardPort(hostPort, containerPort, bindAddress);
-        _forwards.Add(forward);
+        lock (_forwards) _forwards.Add(forward);
         return forward;
+    }
+
+    /// <summary>Stops forwarding a host port that <see cref="Forward"/> forwarded.</summary>
+    public void Unforward(PortForward forward)
+    {
+        lock (_forwards) _forwards.Remove(forward);
+        forward.Dispose();
+    }
+
+    /// <summary>
+    /// The TCP ports something in the machine listens on (its network namespace, which is the container's): from
+    /// <c>/proc/net/tcp</c>, by a process of the guest's.
+    /// </summary>
+    public async Task<IReadOnlySet<int>> ListeningPortsAsync(CancellationToken cancellationToken)
+    {
+        var result = await _machine.ExecuteAsync(Busybox, ["cat", "/proc/net/tcp"], Root(timeout: TimeSpan.FromSeconds(10)), cancellationToken);
+        ThrowIfFailed(result, "reading the machine's listeners");
+        return ParseListeners(result.StandardOutput);
+    }
+
+    /// <summary>The local ports of the sockets in state LISTEN (<c>0A</c>) of a <c>/proc/net/tcp</c>.</summary>
+    internal static IReadOnlySet<int> ParseListeners(string table)
+    {
+        var ports = new HashSet<int>();
+        foreach (string line in table.Split('\n').Skip(1))
+        {
+            // sl local_address rem_address st ...: 0: 00000000:0050 00000000:0000 0A ...
+            string[] fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length < 4 || fields[3] != "0A") continue;
+            int colon = fields[1].IndexOf(':');
+            if (colon > 0 && int.TryParse(fields[1].AsSpan(colon + 1), System.Globalization.NumberStyles.HexNumber, null, out int port) && port is > 0 and <= 65535)
+                ports.Add(port);
+        }
+        return ports;
     }
 
     /// <summary>
@@ -866,8 +944,13 @@ internal sealed class Sandbox : IAsyncDisposable
     {
         // (what was recorded is kept now, before the machine and its memory go)
         _pages?.Keep();
-        foreach (var forward in _forwards) forward.Dispose();
-        _forwards.Clear();
+        PortForward[] forwards;
+        lock (_forwards)
+        {
+            forwards = [.. _forwards];
+            _forwards.Clear();
+        }
+        foreach (var forward in forwards) forward.Dispose();
         foreach (var forward in _udpForwards) forward.Dispose();
         _udpForwards.Clear();
         _mounts.Clear();

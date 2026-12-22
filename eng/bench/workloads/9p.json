@@ -1,0 +1,6 @@
+{
+  // A host directory mounted over 9P2000.L: a large file written and read, small files made and listed, a tree copied
+  "id": "9p", "set": "storage", "title": "A host directory (9P)", "tier": "standard",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools", "/w": "temp:" },
+  "command": ["sh", "/bench/ninep.sh", "/w"], "requires": ["tools"], "timeout": 1800
+}

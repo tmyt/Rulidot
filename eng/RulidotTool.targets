@@ -46,7 +46,7 @@
   <Target Name="RulidotPrecompileKernelCpu" BeforeTargets="_PrepareForReadyToRunCompilation"
           Condition="'$(RulidotSingleFile)' == 'true' and '$(PublishReadyToRun)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll'">
+      <ResolvedFileToPublish Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll'">
         <PostprocessAssembly>true</PostprocessAssembly>
       </ResolvedFileToPublish>
     </ItemGroup>
@@ -82,6 +82,17 @@
     <IncludeSymbols Condition="'$(RuntimeIdentifier)' != 'any'">false</IncludeSymbols>
   </PropertyGroup>
 
+  <!--
+    dotnet publish -p:PublishAot=true (with or without -r) is a Native AOT executable too, and is given the kernel
+    linked in: a Native AOT process can neither load nor compile a kernel, so without it the executable runs no
+    machine (and a bundle made of it, none either). The runtime identifier may not be known yet here (the SDK infers
+    it after the project's own properties), and none is needed: LinkedKernel.targets takes the SDK's where there is
+    none. RulidotAot=true is not implied: it is also how the tool's packages are packed (above).
+  -->
+  <PropertyGroup Condition="'$(RulidotAot)' != 'true' and '$(PublishAot)' == 'true'">
+    <_RulidotAotExecutable>true</_RulidotAotExecutable>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(_RulidotAotExecutable)' == 'true'">
     <!-- The kernel is linked in: none of its files is laid beside the executable but the GPL's text and where the
          kernel's source is (below) -->
@@ -101,7 +112,7 @@
        the application, for a kernel compiled at start-up, which this one cannot do) nor the libraries' symbols -->
   <Target Name="RulidotAotPublishFiles" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(_RulidotAotExecutable)' == 'true'">
     <ItemGroup>
-      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Extension)' == '.pdb'" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Filename)%(Extension)' == 'Rulidot.Kernel.Cpu.dll' or '%(Filename)%(Extension)' == 'Rulidot.Kernel.Modules.dll' or '%(Extension)' == '.pdb'" />
     </ItemGroup>
   </Target>
 

@@ -414,11 +414,21 @@ public sealed class ContainerTests : IAsyncLifetime
     [Fact]
     public async Task RemovesItselfWithAutoRemove()
     {
-        var container = await CreateAsync(new ContainerSpec { Image = Image, Command = ["true"], AutoRemove = true, Name = "gone-soon" });
+        var container = await CreateAsync(new ContainerSpec { Image = Image, Command = ["sh", "-c", "exit 3"], AutoRemove = true, Name = "gone-soon" });
         await container.StartAsync(cancellationToken: Token);
-        await container.WaitAsync(Token);
-        for (int i = 0; i < 50 && _engine.Containers.Find("gone-soon") is not null; i++) await Task.Delay(100, Token);
+        // Gone, and its name free, once its wait has ended (as docker run --rm), with the exit it did not record
+        Assert.Equal(3, (await container.WaitAsync(Token)).ExitCode);
         Assert.Null(_engine.Containers.Find("gone-soon"));
+        Assert.DoesNotContain(_engine.Containers.List(all: true), c => c.Id == container.Id);
+        var again = await CreateAsync(new ContainerSpec { Image = Image, Command = ["true"], Name = "gone-soon" });
+        await again.RemoveAsync(cancellationToken: Token);
+        // Their directories were moved out of the containers, and are deleted before the engine is disposed
+        Assert.False(Directory.Exists(Path.Combine(_store, "containers", container.Id)));
+        Assert.False(Directory.Exists(Path.Combine(_store, "containers", again.Id)));
+        await _engine.DisposeAsync();
+        string trash = Path.Combine(_store, "trash");
+        Assert.True(!Directory.Exists(trash) || Directory.GetFileSystemEntries(trash).Length == 0);
+        _engine = null!;
     }
 
     [Fact]

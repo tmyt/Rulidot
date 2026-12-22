@@ -81,6 +81,9 @@ public sealed record ImageLayer(string Digest, string MediaType, long Size, stri
 /// <param name="Message">The text of a <see cref="PullProgressKind.Status"/> event.</param>
 public readonly record struct PullProgress(PullProgressKind Kind, string? Id = null, long Current = 0, long Total = 0, string? Message = null);
 
+/// <summary>An image loaded from an archive (<see cref="ImageService.LoadAsync"/>), and the tags the archive gave it (fully qualified).</summary>
+public sealed record LoadedImage(ContainerImage Image, IReadOnlyList<string> Tags);
+
 public enum PullProgressKind
 {
     /// <summary>A line about the pull as a whole (<c>7-alpine: Pulling from library/redis</c>, <c>Digest: ...</c>).</summary>

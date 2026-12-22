@@ -138,7 +138,7 @@ $ cat /sys/class/rlcdev/upper0/dev
 7. Later: memory shared with the host (`mmap`), the caller's memory during an `ioctl` (pointers inside the
    argument), snapshots, containers (`docker run --device`).
 
-Not goals: block devices (kwblk is there), network devices (kwnet), ttys (kwserial, below, is the way for
+Not goals: block devices (kwblk is there), network devices (rulidot-net), ttys (kwserial, below, is the way for
 those), and devices whose driver must run in the guest kernel's own context (DMA, interrupts of hardware).
 
 ## Options

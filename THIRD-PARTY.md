@@ -8,10 +8,11 @@ downloads, and under which license each is.
 |---|---|---|
 | `src/`, `tests/`, `eng/`, `docs/`, the build files | Rulidot's own code, except as below: the host, the runtime the kernel's CIL runs on, the tools | MIT ([LICENSE](LICENSE)) |
 | `src/Rulidot.Host`, `src/Rulidot` (the parts listed [below](#ports-of-unkernels-javascript-sdk)) | Ports of upstream unkernel's JavaScript SDK to C# | MIT: Rulidot's and unkernel's notices ([below](#ports-of-unkernels-javascript-sdk)) |
-| `kernel/unkernel.wasm` | The upstream unkernel kernel, built from source without its emulator of the guest's CPU (kwemu), with `kernel/cpu/kw_emu.c` linked in its place | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
-| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | `kernel/unkernel.wasm`, and the SMP kernel it carries as a patch, compiled to CIL by Rulidot's compiler, each with the kernel's CPU of `kernel/cpu/` in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later) |
+| `kernel/unkernel.wasm` | The upstream unkernel kernel, built from source without its emulator of the guest's CPU (kwemu), with imports of the `rulidot_cpu`, `rulidot_input` and `rulidot_net` modules | GPL-2.0-only as a whole ([kernel/COPYING](kernel/COPYING)) |
+| `kernel/unkernel.cil.dll`, `kernel/unkernel.smp.cil.dll` | `kernel/unkernel.wasm`, and the SMP kernel it carries as a patch, compiled to CIL by Rulidot's compiler, each with the CPU, input and network modules in the same assembly | GPL-2.0-only, as the kernels they are translated from (the CPU's part GPL-2.0-or-later) |
+| `eng/kernel-modules/`, `kernel/modules/`, `kernel/samples/` | Kernel module linker, C# callback API, evdev and Ethernet drivers and example module | GPL-2.0-only |
 | `kernel/patches/` | Rulidot's changes to unkernel's sources, as patches: the contract's header (`include/kw_emu.h`), and patches added to unkernel's Linux series ([kernel/SOURCE.md](kernel/SOURCE.md)) | GPL-2.0-or-later, as the file of unkernel it changes; the patches for Linux GPL-2.0-only, as Linux |
-| `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll`, and the file by which the kernel calls it (`kw_emu.c`, linked into `kernel/unkernel.wasm`) | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
+| `kernel/cpu/` | The kernel's CPU for guest code: Rulidot's engine in kwemu's place (docs/guest-cpu-engine.md), built as `Rulidot.Kernel.Cpu.dll` and linked into the saved kernels | GPL-2.0-or-later ([kernel/COPYING](kernel/COPYING)): a part of the kernel, © Mayuki Sawatari |
 | `upstream/manifest.json` | The upstream commit and release the kernel is built from, and hashes | Facts about upstream; MIT as the rest |
 | `eng/a64x/bench/kb.c` | Micro-benchmarks for the translator prototype; four of its kernels are from upstream unkernel's `test/guest/kbench.c` and one from `test/guest/a64/bench.c` | GPL-2.0-or-later, as the files they come from |
 
@@ -26,7 +27,7 @@ their documentation comments:
   `js/core/kremap.ts`)
 - `src/Rulidot.Host/Devices/`: `BlockHost.cs` (`js/core/block.ts`), `VsockHost.cs`, `VsockDevice.cs`
   (`js/core/vsock.ts`), `P9Server.cs` (`js/core/9p.ts`), `P9FileSystem.cs` (the SDK's `node/nodefs.ts`),
-  `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
+  `VirtualInput.cs` (`js/core/input.ts`), `KwsparseImage.cs` (upstream's kwsparse format), `ShmDevice.cs` (`js/core/shm.ts`), `VirtioHost.cs`
   (`js/core/virtio.ts`), `VirtioGpu.cs` (`js/core/virtio-gpu.ts`; its 3D commands map to virglrenderer's calls as
   QEMU's `hw/display/virtio-gpu-virgl.c` maps them, with none of QEMU's code)
 - `src/Rulidot.Host/Networking/`: `NetStack.cs`, `INetworkBackend.cs`, `TcpConnection.cs`, `NetDevice.cs`
@@ -60,16 +61,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-The host speaks to the kernel's drivers (`arch/wasm`, `drivers/block/kwblk.c`, `drivers/net/kwnet.c`, ...), to kwemu
-(`src/emu/jitcore.zig`) and to the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those are
-GPL upstream; Rulidot implements the interfaces and copies none of their code. The comments name them as the other
-end of each interface.
+The host communicates with the kernel's drivers (`arch/wasm`, `drivers/block/kwblk.c`, `drivers/net/rulidot_net.c`, ...)
+and the guest's tools (`guest/src/kwtty.c`) through the interfaces they define. Those components are GPL upstream.
+Rulidot implements the interfaces and copies none of their code.
 
 `kernel/cpu`, the engine that runs the guest's code (docs/guest-cpu-engine.md), is a part of the kernel and not of
 its host: it stands where kwemu stands in the kernel, answers kwemu's contract with the kernel (upstream's
 `include/kw_emu.h`) and reads the kernel's structures, and it is under the kernel's license, GPL-2.0-or-later
-(each of its files says so). The host (MIT) has no reference to its assembly: it finds it by name beside the
-application and gives it what a host gives (the kernel's module, memory, an import). The engine's unit tests
+(each of its files says so). The host (MIT) has no reference to its assembly. The saved kernel contains the module. The host also
+finds it beside the application when compiling the Wasm at startup. The engine's unit tests
 (`tests/Rulidot.GuestCpu.Test`) and its harness (`eng/a64x`) are Rulidot's own code under MIT, and programs
 that are linked with the engine.
 
@@ -85,19 +85,24 @@ Pooya Parsa) and the Wayland protocols, and copies no code of wland's compositor
 ## The kernel (`kernel/`)
 
 `kernel/unkernel.wasm` is upstream unkernel's kernel, built by `eng/build-kernel.sh` from unkernel's source at the
-commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patch in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
-guest's CPU, which upstream links into its kernel): `kernel/cpu/kw_emu.c` is linked in its place, and through it
-the kernel calls the CPU of `kernel/cpu` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
-the base initramfs, the command line and the data disk template of the upstream release pinned there (taken as they
-are from `dist/unkernel.wasm` of the npm package [`unkernel`](https://www.npmjs.com/package/unkernel)) and, as a
-patch to the kernel, the SMP build of the same source. It holds, of what upstream's own THIRD-PARTY.md lists for
+commit pinned in [upstream/manifest.json](upstream/manifest.json) with the patches in `kernel/patches/` applied, without kwemu (unkernel's emulator of the
+guest's CPU). The kernel imports the CPU through `rulidot_cpu`, input through `rulidot_input`
+and networking through `rulidot_net` ([kernel/SOURCE.md](kernel/SOURCE.md)). It is bundled with
+the base initramfs, command line and data disk template from `dist/unkernel.wasm` of the pinned
+npm package [`unkernel`](https://www.npmjs.com/package/unkernel) and, as a patch to the kernel, the SMP
+build of the same source. Rulidot updates the three input identifiers in the initramfs X.Org configuration
+(`20-kw-input.conf`, © 2026 Pooya Parsa, GPL-2.0-or-later). It holds, of what upstream's own THIRD-PARTY.md lists for
 its kernel:
 
 - **Linux** 7.3.8, GPL-2.0-only, with unkernel's patches (`kernel/patches/linux`, GPL-2.0-only; `arch/wasm` grew
   from [linux-wasm](https://github.com/joelseverin/linux-wasm) by Joel Severin) and Rulidot's (`kernel/patches/`):
   among them the guest's vDSO, AArch64 code built from Linux's own `lib/vdso` and from files after `arch/arm64`'s
   vDSO (© ARM Limited), which the kernel holds as data and maps into the guest's processes
-- **`kernel/cpu/kw_emu.c`**, Rulidot's, GPL-2.0-or-later: the functions of unkernel's contract between the
+- **Linux input bindings and driver** in `kernel/patches/0013-kernel-managed-input.patch` and `kernel/modules/`,
+  GPL-2.0-only, based on unkernel's `drivers/input/kwinput.c` (© 2026 Pooya Parsa)
+- **Linux Ethernet bindings and driver** in `kernel/patches/0014-kernel-managed-net.patch` and `kernel/modules/Net/`,
+  GPL-2.0-only, based on unkernel's `drivers/net/kwnet.c` (© 2026 Pooya Parsa)
+- **Linux CPU bindings** generated by `eng/kernel-modules/CpuContract.cs`, GPL-2.0-or-later: the functions of unkernel's contract between the
   kernel and its CPU (`include/kw_emu.h`, GPL-2.0-or-later, whose declarations and constants it is compiled with)
   as calls of imports. (kwemu, unkernel's aarch64 user-mode emulator and its JIT, GPL-2.0-or-later, is in
   upstream's kernel; it is not in this file.)

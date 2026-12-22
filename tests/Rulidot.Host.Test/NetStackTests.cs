@@ -246,6 +246,52 @@ public sealed class NetStackTests : IDisposable
     }
 
     [Fact]
+    public async Task SocketWritesCanKeepOwnedFramesButNeverBorrowGuestMemory()
+    {
+        const uint remote = 0xC000020A;
+        _backend.KeepPayload = true;
+        _stack.Send(Tcp(remote, 50000, 80, 1000, 0, 2));
+        var conn = Assert.IsType<RetainingConnection>(
+            await _backend.Connections.Reader.ReadAsync(TestContext.Current.CancellationToken));
+        conn.Events.OnConnect();
+        uint ack = BinaryPrimitives.ReadUInt32BigEndian(ParseIp(Next()).L4.AsSpan(4)) + 1;
+
+        byte[] borrowed = Tcp(remote, 50000, 80, 1001, ack, 0x18, "abc"u8.ToArray());
+        _stack.Send(borrowed);
+        Array.Clear(borrowed);
+        Assert.True(conn.Payload.Span.SequenceEqual("abc"u8));
+
+        // Retransmit the last byte. Only the new suffix should reach the socket.
+        byte[] owned = Tcp(remote, 50000, 80, 1003, ack, 0x18, "cdef"u8.ToArray());
+        _stack.SendOwned(owned);
+        ReadOnlyMemory<byte> suffix = owned.AsMemory(owned.Length - 3);
+        Assert.True(suffix.Equals(conn.Payload)); // same array, offset and length
+        Assert.Empty(conn.Written);
+    }
+
+    [Theory]
+    [InlineData(1459)]
+    [InlineData(1460)]
+    [InlineData(60001)]
+    public async Task TcpChecksumIncludesVectorBlocksAndTail(int size)
+    {
+        const uint remote = 0xC000020A;
+        _stack.Send(Tcp(remote, 50000, 80, 1000, 0, 2,
+            options: [2, 4, (byte)(size >> 8), (byte)size]));
+        var conn = await _backend.Connections.Reader.ReadAsync(TestContext.Current.CancellationToken);
+        conn.Events.OnConnect();
+        var synAck = ParseIp(Next()).L4;
+        uint ack = BinaryPrimitives.ReadUInt32BigEndian(synAck.AsSpan(4)) + 1;
+        // Split the payload across queue entries while the handshake is pending.
+        byte[] data = new byte[size];
+        new Random(1234).NextBytes(data);
+        conn.Events.OnData(data.AsSpan(0, 37));
+        conn.Events.OnData(data.AsSpan(37));
+        _stack.Send(Tcp(remote, 50000, 80, 1001, ack, 0x10));
+        Assert.Equal(data, ParseIp(Next()).L4[20..]);
+    }
+
+    [Fact]
     public void ConnectionsToTheVirtualSubnetAreReset()
     {
         _stack.Send(Tcp(0x0A000263, 50001, 22, 5, 0, 0x02)); // 10.0.2.99
@@ -356,13 +402,14 @@ public sealed class NetStackTests : IDisposable
 
     private sealed class FakeBackend : INetworkBackend
     {
+        public bool KeepPayload;
         public readonly Dictionary<string, IPAddress[]> Hosts = [];
         public readonly System.Threading.Channels.Channel<FakeConnection> Connections = System.Threading.Channels.Channel.CreateUnbounded<FakeConnection>();
         public readonly System.Threading.Channels.Channel<FakeFlow> Flows = System.Threading.Channels.Channel.CreateUnbounded<FakeFlow>();
 
         public INetworkConnection Connect(string host, int port, INetworkConnectionEvents events)
         {
-            var c = new FakeConnection(host, port, events);
+            var c = KeepPayload ? new RetainingConnection(host, port, events) : new FakeConnection(host, port, events);
             Connections.Writer.TryWrite(c);
             return c;
         }
@@ -380,7 +427,14 @@ public sealed class NetStackTests : IDisposable
         public void Dispose() { }
     }
 
-    private sealed class FakeConnection(string host, int port, INetworkConnectionEvents events) : INetworkConnection
+    private sealed class RetainingConnection(string host, int port, INetworkConnectionEvents events)
+        : FakeConnection(host, port, events), IOwnedNetworkConnection
+    {
+        public ReadOnlyMemory<byte> Payload;
+        public void WriteOwned(ReadOnlyMemory<byte> data) => Payload = data;
+    }
+
+    private class FakeConnection(string host, int port, INetworkConnectionEvents events) : INetworkConnection
     {
         public string Host => host;
         public int Port => port;

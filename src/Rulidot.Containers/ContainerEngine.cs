@@ -1,5 +1,6 @@
 using Rulidot.Containers.Images;
 using Rulidot.Containers.Registry;
+using Rulidot.Containers.Store;
 using Rulidot.Host;
 
 namespace Rulidot.Containers;
@@ -96,14 +97,15 @@ public sealed record ContainerEngineOptions
 public sealed class ContainerEngine : IAsyncDisposable
 {
     private readonly Lazy<string?> _kernelRelease;
+    private readonly StoreTrash _trash;
 
     private ContainerEngine(string storeDirectory, ImageService images, ContainerEngineOptions options)
     {
         StoreDirectory = storeDirectory;
         Images = images;
-        Volumes = new VolumeService(storeDirectory);
+        Volumes = new VolumeService(storeDirectory, _trash = new StoreTrash(storeDirectory));
         Networks = new NetworkService(storeDirectory);
-        Containers = new ContainerService(storeDirectory, images, Volumes, Networks, options);
+        Containers = new ContainerService(storeDirectory, images, Volumes, Networks, options, _trash);
         _kernelRelease = new(() => Sandboxes.SandboxKernel.Release(options.KernelPath ?? LinuxMachine.FindKernel()));
     }
 
@@ -166,5 +168,7 @@ public sealed class ContainerEngine : IAsyncDisposable
         await Containers.CancelRestartsAsync();
         foreach (var container in Containers.List().Where(c => Containers.GetRunning(c.Id) is not null))
             await Containers.Get(container.Id).DisposeAsync();
+        // What this process removed is deleted before it ends (a helper's, once it has reported the exit)
+        await _trash.Emptied;
     }
 }

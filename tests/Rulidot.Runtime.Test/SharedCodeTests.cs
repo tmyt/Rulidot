@@ -151,6 +151,34 @@ public class SharedCodeTests
     }
 
     [Fact]
+    public void StaticStateCanOpenFreshImportsOnEachInstantiation()
+    {
+        var b = new WasmModuleBuilder();
+        int next = b.ImportFunction("counter", "next", I32, I32);
+        b.Export("f", b.Function(I32, I32, c => c.Get(0).Call(next)));
+        var module = WasmModule.Parse(b.Build());
+        var options = Options() with
+        {
+            StateMode = WasmStateMode.Static,
+            StaticImports = new Dictionary<string, Type> { ["counter"] = typeof(Provider) },
+            OpenImportProviders = true,
+        };
+        var compiled = WasmCompiler.Compile(module, options);
+        var first = WasmInstance.Instantiate(compiled, new WasmImports());
+        Assert.Equal(8, first.GetFunction<Func<int, int>>("f")(8));
+        var part = Assert.IsType<Provider.Part>(first.GetStaticImports("counter"));
+        Assert.Equal(8, part.Total);
+        Assert.Throws<InvalidOperationException>(() => WasmInstance.Instantiate(compiled, new WasmImports()));
+        compiled.Binding.Clear(null);
+        compiled.MarkReleased();
+
+        var second = WasmInstance.Instantiate(compiled, new WasmImports());
+        Assert.NotSame(part, second.GetStaticImports("counter"));
+        Assert.Equal(1, second.GetFunction<Func<int, int>>("f")(1));
+        Assert.Equal(8, part.Total);
+    }
+
+    [Fact]
     public void ImportsBoundWhenCompiledAreAnObjectPerInstance()
     {
         var b = new WasmModuleBuilder();

@@ -18,9 +18,9 @@ WasmInstance.Instantiate           … host-allocated memory, imports, table, da
   ▼
 KernelHost                         … runs _start on a dedicated thread; WASI and unkernel imports in C#
   │                                   every wasm_switch_to wakes a task thread and parks the caller
-  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), kwnet (NetDevice),
+  │                                   devices: kwblk (BlockHost), kwvsock (VsockDevice/VsockHost, P9Server), rulidot-net (NetDevice),
   │                                   kwshm (ShmDevice), kwvirtio (VirtioHost) with a graphics card (VirtioGpu, VirglRenderer)
-  │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of kw_emu
+  │                                   the kernel's CPU for guest code (KernelPart → kernel/cpu): the imports of rulidot_cpu
   ▼
 LinuxMachine / Rulidot.Cli       … lifecycle, console, guest programs (kwtty), port forwarding, mounts, distro images
 ```
@@ -34,15 +34,15 @@ kernel file carries and whose distro images go with them (`release`: the npm pac
 The repository carries the kernel as `kernel/unkernel.wasm`, with its CIL (see
 [The saved kernel assembly](#the-saved-kernel-assembly)). `eng/build-kernel.sh` builds it with upstream's own
 `kernel/build.sh` from that commit, without kwemu, the emulator of the guest's CPU that upstream links into its
-kernel: `kernel/cpu/kw_emu.c` is linked in its place, in which the functions of the kernel's contract with its CPU
-are calls of imports (the module `kw_emu`), and the CPU itself is the engine of `kernel/cpu`
-([guest-cpu-engine.md](guest-cpu-engine.md)), which the host finds beside the application and binds those imports
-to. `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
+kernel. [The module linker](kernel-modules.md) generates imports of `rulidot_cpu` for the CPU
+of `kernel/cpu` ([guest-cpu-engine.md](guest-cpu-engine.md)). `kernel/patches/` has the one change of upstream that this needs: a CPU's block in the kernel's memory, which
 kwemu fills with its tables (9 MiB), is one page. What this document says of kwemu (its interpreter, the kernel's
 functions that were too large because of it, its JIT) was written and measured when the kernel had kwemu in it and
 the host served its JIT: Performance and Next steps above all, which are left as they were measured. `kernel/SOURCE.md` says where the GPL source is and how
-the file is built. It has the layout of upstream's `dist/unkernel.wasm`: the UP `vmlinux32.wasm` (32-bit memory and
-table, i64 pointers in the code) with these custom sections:
+the file is built. It has the layout of upstream's `dist/unkernel.wasm`, but where upstream's has the UP
+`vmlinux32.wasm` (the kernel lowered to a 32-bit memory and table, i64 pointers in the code) it has the UP `vmlinux`
+as upstream builds it, a wasm64 module of a memory64 and a table64, which can be given more than 4 GiB (up to 1 TiB,
+`kernel/patches/0016`; see Guarded memory for what its addresses cost), with these custom sections:
 
 | Custom section | Contents |
 |---|---|
@@ -90,8 +90,8 @@ WACS and the other existing compilers were not evaluated. They remain candidates
   makes it). An export is reached by an instance method of `Wasm.State` that passes the object it is called on. A
   global or the table is then a load off a register and not off a fixed address, and a `global.set` keeps its
   value in a temporary while the object goes below it. Imports bound when the module is compiled (`StaticImports`)
-  are then methods of an object per instance, which the type's `Open()` gives. The SMP kernel is compiled so (see
-  Several CPUs); the UP kernel, of which a machine has one instance, keeps the static fields, which are faster.
+  are then methods of an object per instance, which the type's `Open()` gives. Both saved kernels use this mode. Compiling
+  the UP kernel at startup still uses static fields.
 - `Wasm.F{n}`: the Wasm functions as static methods, 2,048 per class. Method names come from the name section, so stack traces show kernel function names.
 - `Wasm.Binding`: the generated code's `WasmBinding`, which does what instantiation and a host ask of the code with
   the state's fields and the functions' methods themselves: it makes the state object, sets the memory, an import
@@ -106,8 +106,19 @@ WACS and the other existing compilers were not evaluated. They remain candidates
 - The Wasm operand stack maps onto the CIL evaluation stack. Values are spilled to temporary locals only when a branch must drop extra operands.
 - Memory accesses, checked (`WasmCompilerOptions.GuardedMemory` off, the compiler's default): they compute
   `ea = (ulong)(uint)addr + offset`, compare it with `MemLimitN` and trap when out of bounds; nothing wraps around.
-- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check. A method that
+- A memory64 (the kernel as it is built, before upstream lowers it to a 32-bit memory) has i64 addresses, which are not widened,
+  and a checked access also traps when the address plus the offset wraps around 2^64. memory.size and memory.grow
+  take and give i64 pages, the bulk memory instructions i64 addresses and counts (`WasmOps.MemoryCopy64` and the
+  others), data segments i64 offsets; a table64's `call_indirect` takes an i64 index.
+- Memory accesses on a guarded memory (below): `base + (nuint)(uint)addr + offset`, with no check; a memory64's
+  `base + (addr & mask) + offset` (below). A method that
   accesses memory loads the base from `Wasm.State` into a local once, at its entry.
+- A constant that is an access's address, or is added to one, is left to the access
+  (`FunctionCompiler.Addresses.cs`; Guarded memory, below, has why). A constant address of a guarded memory64 is
+  the base and a displacement, with no mask. A constant below `WasmCompilerOptions.UnusedLowMemory` (for a kernel
+  the 64 KiB below its load address, `KernelHost.UnusedLowMemoryOf`) that is added to an address becomes the
+  access's offset: `(p & mask) + 8` for `(p + 8) & mask`. Nothing is emitted for such a constant or its add; the
+  access that takes the value is found by reading ahead through straight code.
 - The function table (`FunctionTable`) is an array of 16-byte entries on the pinned object heap, aligned to their
   size: a function's entry point and, beside it, its canonical type ID (structurally equal function types share an ID; an empty entry has
   −1). `call_indirect` checks the index against the table's length, which is a constant in the code (the table does
@@ -156,12 +167,99 @@ never touch anything else: out of bounds, it faults. A module compiled with `Was
 its addresses that way and can only be instantiated on such a memory (a saved assembly records the mode in a literal
 field of `Wasm.State`; `WasmInstance.Instantiate` refuses a memory without guards).
 
+A memory64's index can reach anywhere, so no reservation holds what it can form. Its code masks the index first,
+`base + (addr & mask) + offset`: the mask is the memory's address span less one (`LinearMemory.AddressSpan`, the
+power of two that holds the memory, and at least 4 GiB), kept in a field of the state (`MemMask`) that a method
+loads into a local with the base, and the reservation is the span, a 32-bit offset past it and a page
+(`LinearMemory.GuardedReservationOf`). Up to 4 GiB that is the 32-bit memory's 8 GiB and a page, so any guarded
+memory runs either kind of code. An address past the memory's size and inside the span faults as before; one past
+the span wraps around inside it, as upstream's lowering to a 32-bit memory wraps every address of the kernel to 32
+bits (an offset past 32 bits, which no compiler makes of a field or an array, is added before the mask). The mask
+is one `and` per access where the lowered kernel had the truncation of its i64 address (`i32.wrap_i64`) and its
+widening again (`conv.u`), which the JIT folds into a 32-bit load or a move that costs nothing.
+
+That `and` is what the memory64 kernel costs. Measured against the lowered kernel of the same build (one x64 host,
+saved assemblies of both, the third to sixth of six rounds in a boot), process starts and a pipe's throughput, which
+are the kernel's code more than anything, took about 5% longer (by the lower quartiles and the minimums; the spread
+from boot to boot is larger than that). In containers, the workloads of [perf/README.md](perf/README.md) (the shell
+script, Node.js, the .NET SDK's new, restore and builds, PostgreSQL's pgbench and redis-benchmark through a port
+forward), each repeated in its container and the best warm run taken, in four rounds of either order, differed by
+no more than they did from round to round (from 20 to 40% on that host), but for the loop that reads `/proc/uptime`,
+which is system calls and nothing else: 4% longer, in every round. With the kernel modules of `kernel/modules` linked
+in, [eng/bench](../eng/bench/README.md) ran both kernels of one build as two subjects of the same build of Rulidot
+(`RULIDOT_KERNEL`), five rounds: its check tier, and its `osb`, `proc`, `9p`, `ext4`, `http`, `redis.net`,
+`postgres`, `sdk` and `memory.reclaim`. It marked nothing beyond its noise. Some values of `osb` and `proc` were
+apart in every round of one run and the other way round in the next: by 36% for page faults, one run slower, the
+next faster. The exact counts of host instructions for each guest instruction were the same, as they should be: the
+guest's own code does not run in the kernel. The same memory64 kernel compiled with its addresses wrapped to 32 bits as
+the lowered kernel's are was as fast as the lowered one, and a mask read from the state at each access in place of
+a local was no faster. A machine of up to 4 GiB could run code of that kind, which a 32-bit index never leaves the
+reservation of, but it would be a second saved assembly of each kernel and a choice by the memory's size, and the
+repository keeps one: every machine runs the masked code.
+
+Measured again by rounds beside a reference loop, which the host's changes of speed do not blur
+([process-start-performance.md](process-start-performance.md), The memory64 kernel's system calls), the memory64
+kernel cost more than that where a system call is the kernel's own code: `stat` and `mmap` with `munmap` took 15%
+longer than on the lowered kernel of the commit before, a signal 11%, `open` 9%, `fork` 5% (and `getppid`, which
+is the way into the kernel and out, nothing). Two things were in it beside the mask of a pointer, and both are gone:
+
+- **`memory.fill` and `memory.copy` were calls.** A kernel clears and assigns structures by them: 1,549 of the
+  2,714 in the kernel of one CPU have a constant count, half of them of 128 bytes or less. The JIT inlined the
+  32-bit memory's helpers by its own estimate, and a constant count then made the runtime's fill a few vector
+  stores in place (three for the 188 bytes that `vfs_getattr_nosec` clears); the memory64's helpers, whose checks
+  are a little more IL, it left as calls of the general loop. They are marked for inlining now
+  (`WasmOps.MemoryFill64`, `MemoryCopy64` and the 32-bit ones), and throw their trap in place, as generated code
+  throws its own: a throw ends its block for the compiler, where a call of a method that only throws is a call
+  that returns as far as the compiler can tell (unless it may look into the method), with what the function
+  holds in registers kept across it. A first form that called such a method made a signal 23% slower in the
+  Native AOT executable ([process-start-performance.md](process-start-performance.md), The Native AOT
+  executable).
+- **Constants were masked.** The kernel is compiled with wrapping pointer arithmetic (`-fno-strict-overflow`), so
+  its compiler cannot make a field's offset the offset of the load: a field is `i64.load (i64.add p (i64.const 8))`,
+  and a variable `i64.load (i64.const address)`. Lowered, the first was one instruction for the address
+  (`lea edi, [rbx+8]`, the add and the truncation) and the second none (`[r15+0xE8A68]`). Masked, each field of a
+  structure had a mask of its own (`lea rdi, [rbx+8]`, `and rdi, r14`), since `p + 8` and `p + 16` are different
+  values, and a variable's address was masked at run time (`mov rsi, r14`, `and rsi, 0xE8AC8`). Of the 351,397
+  loads and stores of the kernel of one CPU, 26,133 have a constant address and 135,931 a small constant added to
+  theirs. The compiler now leaves both to the access (Generated code, above): a constant address below 4 GiB is
+  inside every memory's span and needs no mask, and `(p + 8) & mask` is formed as `(p & mask) + 8`, where the JIT
+  computes `p & mask` once for all fields of `p` and the 8 is the instruction's displacement. `lookup_fast`, which
+  `stat` runs for each part of a path, is 277 instructions masked and 249 so, with 24 `and` for 36 (232 and one
+  lowered); the saved assemblies are 6% smaller (15.4 MB and 17.6 MB).
+
+The second is exact only for a program that leaves the start of its memory unused, which is what
+`UnusedLowMemory` says. `(p + c) & mask` and `(p & mask) + c` differ where `p + c` crosses the span's end (or
+2^64): the access then was to one of the first `c` bytes of the memory, and now is past the span, in the
+reservation, where it faults (a checked memory traps; a 32-bit memory the same at 2^32). A valid access is at an
+address the program uses, so with nothing used below 64 KiB no access with a constant below 64 KiB changes. The
+kernel is such a program: it is linked at `CONFIG_KERNEL_START`, 64 KiB by default ("to leave a small area at the
+beginning of the memory to avoid dangling NULL pointers wreaking too much havoc"), and its memory begins there for
+it too (`memory_start`). The host reads the address off the module, where its data begins
+(`WasmModule.GetLowestDataAddress`: the active segments, or what an SMP kernel's start function places), takes at
+most 64 KiB, and nothing for a kernel whose data begins in the first 4 KiB. A null pointer's field is read as
+before (`0 + c` crosses nothing). What changes is a kernel bug of one shape, an error pointer's field at an offset
+past the error's number (`ERR_PTR(-2)->field` at 16): it read address 14 and now ends the process, as the fields
+at lower offsets do on a memory smaller than its span.
+
+With both, the system calls above take 4% (`open`, `fork`) to 7% (`stat`, `mmap`, a signal) longer than on the
+lowered kernel, and `sched_yield`, a pipe's round and the thin ones what they took; the Native AOT executables,
+whose compiler inlined the fills and copies already, the same (2 to 7%, from 3 to 14%). What is left is the mask of a
+pointer itself: an instruction in the path of every pointer that is followed. The memory64 kernel with its
+addresses wrapped to 32 bits and both changes was as fast as the lowered kernel (within 1% for `stat`, `open`,
+`sched_yield` and `mmap`), so that is all of it. Two ways to have that for the machines of up to 4 GiB were
+looked at and not taken. A mask that the JIT knows as a constant (a `static readonly` field: of
+`x & 0xFFFFFFFF` it makes the lowered kernel's code, to the instruction) came within 1 to 4% of the lowered
+kernel, but an assembly's load would be of one mask for good, and neither crossgen2 nor Native AOT has such a
+constant; a second saved assembly of each kernel is the cost named above.
+
 The price is how a bug shows: a fault in generated code is an access violation, which the runtime does not let
 managed code catch, so the process ends there ("Fatal error. System.AccessViolationException", with the stack) instead
 of the machine ending with a trap. `KernelOptions.GuardedMemory` (on by default; `LinuxMachineOptions.GuardedMemory`,
 CLI `--checked-memory` to turn it off) chooses; where the address space cannot be reserved (a 32-bit process, a limit
 on the address space) the host falls back to checked accesses by itself. Host functions always go through
-`LinearMemory`'s checked accessors, and bulk memory instructions through `WasmOps`, which checks.
+`LinearMemory`'s checked accessors, and bulk memory instructions through `WasmOps`, which checks (`memory.fill` and
+`memory.copy` are inlined into the function with their check, so that the constant count of a structure that is
+cleared or assigned is the runtime's fill's or copy's constant: a few vector stores in place).
 
 With the precompiled kernel the interpreter-only workloads of the table below run 10–30% faster on a guarded memory
 (the kernel is the interpreter), and the guest JIT's modules gain more, since their IL shrinks by a third.
@@ -302,7 +400,9 @@ A machine takes the kept module in place of the kernel file's in two cases (`Lin
   is needed (`AMachineRunsWithItsSavedAssemblyAloneWhereThereIsNoKernelFile`).
 
 A process that neither precompiles nor has the kernel linked in keeps no notes, and opens the kernel file when
-there is one.
+there is one. When it can use a saved assembly and has at least two host processors, it reads the
+candidate assembly's metadata alongside the first parse of the Wasm file. The start checks the
+file key again and validates the compilation ID and memory mode before using the assembly.
 
 The SMP kernel that the kernel file carries as a patch (see Several CPUs) is another module, so it has an assembly
 of its own beside the UP kernel's: `kernel/unkernel.smp.cil.dll` (`KernelAssembly.GetSmpPath`; `eng/update-kernel`
@@ -424,22 +524,27 @@ and 18 µs to unwind the stack of a dead task, together a tenth of the loop's ti
 | `wasm_snapshot_point` | A snapshot's consistent point: the host copies the memory there (see Snapshots) |
 | `wasm_driver_block_*` | kwblk: `BlockHost` (below) |
 | `wasm_driver_vsock_*` | kwvsock: `VsockDevice` (below) |
-| `wasm_driver_net_*` | kwnet: `NetDevice` (below) |
 | `wasm_driver_shm_*` | kwshm: `ShmDevice` (below; offered with `EnableShm`) |
 | `wasm_driver_virtio_*` | kwvirtio: `VirtioHost` (below; its one device is the graphics card of `Gpu`) |
 | `wasm_driver_sound_*` | kwsnd, with `Sound`: `SoundDevice` ([sound.md](sound.md)); without it the probe answers `-ENODEV` |
-| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, input, camera, serial, USB, Bluetooth |
+| `wasm_driver_input_*` | [VirtualInput](kernel-modules.md#use-virtual-input) with `EnableInput`. The managed `rulidot_input` driver registers Linux evdev devices. |
+| Other `wasm_driver_*_init` | No device (`-ENODEV`): display, camera, serial, USB, Bluetooth |
 | Everything else | Stubs that trap when called (none is called during boot) |
 
 ### IRQs and console input
 
-The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
+The kernel takes pending IRQs from a 32-bit word at `wasm_host_irqs` (bit 1 console, 2 net, 3 block, 4 sync, 5 input, 6 vsock, 7 shm, 8 snapshot, 10 virtio, 11 drop caches).
 The UP kernel reads and writes the word non-atomically, so writing it from a host thread could lose updates.
 The host keeps its own pending bits instead and copies them into the word when a kernel thread enters the host (`clock_time_get`, `sched_yield`, `poll_oneoff`).
 New input wakes a waiting `poll_oneoff` through an `AutoResetEvent`.
 
 Console input is a byte queue; the guest tty echoes and edits lines. The interactive CLI translates keys to terminal sequences
 (Enter is `\r`, Backspace is `0x7f`, arrow keys are `ESC [ A` and so on).
+
+Virtual evdev input has its own queue. Each 12-byte host record carries the device number,
+event type, code, a reserved word and a signed value. IRQ 5 runs the managed input driver on
+CPU 0. It drains batches of 64 records and calls Linux `input_event` for each, including
+`SYN_REPORT`. See [the driver API](kernel-modules.md#replace-the-input-driver).
 
 ### Exit
 
@@ -650,10 +755,23 @@ which the table keeps, with the names, for removals and for snapshots (`VsockSna
 its commands and makes the guest match them. `SpawnAsync`, `ExecuteAsync` and `ConnectGuestAsync` wait for the first
 sync. The design, the protocol and what was verified: [host-commands.md](host-commands.md).
 
-### Network (kwnet)
+### Network (rulidot-net)
 
-`NetDevice` is the kernel's end: Ethernet frames from the guest go to an `INetworkDevice`, frames for the guest are queued
-and announced with IRQ 2. `NetStack` is a port of upstream's user-mode stack ("slirp-lite", without its tunnel support):
+[The linked C# driver](../kernel/modules/Net/RulidotNetDriver.cs) exchanges Ethernet frames with an
+`INetworkDevice` through [direct host delegates](kernel-modules.md#prototype-for-direct-host-services)
+to the machine's `NetDevice`. Each boot or restore connects them on CPU 0.
+An empty queue becoming nonempty raises IRQ 2 on CPU 0.
+A NAPI poll detaches up to 64 frames under one lock within the remaining budget. The driver
+allocates skbs and replaces the frame lengths with destination addresses. The host copies directly
+to these addresses outside the lock. Drops consume budget. The driver checks for new arrivals
+after completing NAPI.
+
+TX from other CPUs is queued for CPU 0. A linear skb uses a single buffer. For scatter/gather,
+the host copies the header and page fragments into one owned array while the skb is valid.
+Nested lists and unmapped pages use the Linux copy fallback. The built-in socket backend
+can retain a slice of the owned frame until the write completes. No guest pointer escapes.
+
+`NetStack` is a port of upstream's user-mode stack ("slirp-lite", without its tunnel support).
 
 | | |
 |---|---|
@@ -808,15 +926,12 @@ seconds later, and so after each round of 300 MiB more (343, then 43 MiB). A sna
 
 ## The guest's CPU
 
-The kernel calls its CPU for guest code through the imports of the module `kw_emu` (`kernel/cpu/kw_emu.c`,
-linked into the kernel: the functions of upstream's `include/kw_emu.h`). What answers them is a part of the
-kernel that its side brings, and the host has no name of it: in the kernel's saved assemblies the part is in the
-same file, the kernel's code calls it there and it uses that kernel's memory. The host speaks with it through the
-kernel alone, by exports of the kernel that go with the import module (`kw_emu_option`: what the machine was
-asked for, as "name=value"; `kw_emu_text`: what the part is, did and counts, as lines; `kw_emu_close`; all as
-text in a page of the kernel's memory, `kw_emu_words`), and prints what it says (`KernelPart`: found by what the
-assembly says of its own imports, or, for a kernel compiled when the machine starts, in an assembly beside the
-application that names the module it answers, whose functions the host then binds). [guest-cpu-engine.md](guest-cpu-engine.md) is the engine's document. `LinuxMachineOptions.CpuEngine` (`--cpu-engine interpreter`, `il` or `jit`) says how it runs the guest's code:
+The standard kernel imports the CPU module as `rulidot_cpu`. Both saved kernels call
+`KernelCpu.Seat` directly. When the host compiles Wasm at startup it binds the same methods
+through the provider beside the application. Each CPU attaches its memory before the kernel
+runs. `KernelPart` exchanges configuration and reports in a page of kernel memory through
+`rulidot_cpu_words`, `rulidot_cpu_option`, `rulidot_cpu_text` and `rulidot_cpu_close`.
+[guest-cpu-engine.md](guest-cpu-engine.md) is the engine's document. `LinuxMachineOptions.CpuEngine` (`--cpu-engine interpreter`, `il` or `jit`) says how it runs the guest's code:
 by its interpreter alone, with hot code as CIL, or with machine code of its own; by default the best the process
 can have.
 
@@ -877,8 +992,10 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   the process peaks at 290 MiB instead of 319, and on two CPUs the time is the same within the runs' spread. The price is in the kernel's own code, a register for the object and
   a load for every global: with the UP kernel compiled both ways, 8 million one-byte `read`/`write` pairs take 5%
   longer, 300 `ls -lR` of `/proc/sys` and `/sys/devices` 7.5%, 6,000 `fork`/`exec` 2%, and tmpfs I/O and user-mode
-  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). Which is why the UP kernel,
-  of which a machine has one instance, keeps its state in static fields. (Until then every CPU had a copy of the
+  work the same (x64 Linux; the best of five runs in a boot, medians of five boots). The UP kernel still uses static fields
+  both when saved and when compiled at startup. With `OpenImportProviders` a saved kernel keeps a fresh CPU object
+  in its state even in this mode. This avoids passing a state argument through all the UP kernel's functions.
+  (Before sharing the code every CPU had a copy of the
   compiled kernel, static fields and all: another load of the saved assembly in a load context of its own, which
   the JIT compiled again, or, of a precompiled image, a load of a copy of the file, `kernel-….2.dll`, since the
   runtime gives an image's precompiled code to one module only. An SMP kernel's assembly that keeps its state in
@@ -887,9 +1004,13 @@ per CPU on one shared memory (upstream `.agents/kernel/smp.md`, `js/core/cpu.ts`
   `wasm_cpu_start(cpu, idle)` starts the CPU's first thread
   (`SecondaryCpu`), which checks that the word behind `wasm_init_flag` reads 2 (the start function of an instance
   initialises the data segments unless it does), instantiates the copy on the same memory and enters
-  `kw_secondary_entry(idle)`. The kernel asks for the other CPUs after boot, the first time CPU 0 idles for 20 ms
-  once init runs (`kw.smp=boot`: in `smp_init()`), and `kwtty serve` listens only once every CPU is online, so a
-  guest program sees all of them.
+  `kw_secondary_entry(idle)`. Once init runs, the kernel asks for the other CPUs when CPU 0 expects to idle for
+  at least 20 ms. Repeated short timers can delay that request by hundreds of milliseconds. On Native AOT with
+  more than one CPU, the host supplies `kw.smp=5000000` (5 ms, in nanoseconds) to bring the CPUs up sooner.
+  An explicit `kw.smp` takes precedence. For example, `kw.smp=20000000` selects the kernel's usual threshold
+  and `kw.smp=boot` brings the CPUs up in `smp_init()`. The host skips the default if adding it would exceed
+  the kernel's 511-byte command line limit. With deferred startup, `kwtty serve` waits for all CPUs to come
+  online so that the first guest program sees them all.
 - **Tasks.** Each CPU has a `TaskSwitcher`: a task's stack is a thread that runs that CPU's copy of the code, so a
   task stays on its CPU, as upstream's stays in the thread that holds its JSPI stack (`ARCH_TASKS_STAY_ON_CPU`). The
   kernel moves a task only where its stack holds nothing: it starts the task afresh on the other CPU, and the old
@@ -978,7 +1099,7 @@ every task at a point where all of its state is in memory, so a snapshot is the 
   the restored machine's engine may make other code than the saved one's did); kwvsock resets its connections; kwparkd steps the realtime clock and reseeds the random generator
   (`random: crng reseeded due to virtual machine fork`).
 - **Devices.** `DeviceSnapshots` keeps what the kernel told a device's host side once and does not tell a restored
-  host again: kwvsock's guest CID and largest packet, kwnet's MAC (the network is attached to the restored device),
+  host again: kwvsock's guest CID and largest packet, rulidot-net's MAC (the network is attached to the restored device),
   kwshm's exports with their pages (the kernel keeps the pages held), and the mounts (below). A device is in the snapshot when it was
   configured, null inside when its driver had not started (it starts after the restore, as at boot); a restore needs
   the same devices configured. The graphics card is refused.
@@ -1046,8 +1167,9 @@ Departures from upstream: guest programs, port forwards and the guest's TCP conn
 Network frames, and without a mount vsock packets, queued for the guest do not make a snapshot fail as upstream's
 do: the restored machine starts without them, which is a frame lost on the network and nothing on vsock, whose
 other connections are reset. Upstream's detachable terminal sessions (`tty.ts`) and the devices
-Rulidot has no host side for (display, input, camera, serial, USB, Bluetooth) are not there either. The sound card's
-streams are, as upstream's ([sound.md](sound.md), Snapshots).
+Rulidot has no host side for (display, camera, serial, USB, Bluetooth) are not there either. The sound card's
+streams are, as upstream's ([sound.md](sound.md), Snapshots). Virtual input saves its open mask,
+pending events and held keys and buttons. Restore delivers the queued events and releases the held codes.
 
 Measured on the 4-core container that runs the tests (Release, the precompiled kernel): a snapshot of Alpine with
 the network and vsock, 256 MiB, stores 26.6 MiB (209 MiB of free pages left out), parked and copied in 27 ms and
@@ -1406,7 +1528,8 @@ process is seen next to the command that started it. The guest's own account is 
 waits for the host is idle there) and the CPU engine's report (`LinuxMachine.GuestCpuReport`: instructions run,
 blocks translated and the time that took). `eng/start-bench.cs` takes the times below in one process:
 `dotnet run --file eng/start-bench.cs -c Release -- machines --precompile` (the first machine, eleven more, and
-eleven restores of a snapshot of the last), and `-- containers IMAGE` for containers (containers.md, Templates).
+eleven restores of a snapshot of the last). Add `--cpus 2` to measure SMP. For containers use
+`-- containers IMAGE` (containers.md, Templates).
 
 **Where the time went.** A machine of a process that has run others took 190 ms from `LinuxMachine.Create` to
 the result of its first program, and a restore of a snapshot 80 ms. Of those:
@@ -1458,14 +1581,22 @@ the result of its first program, and a restore of a snapshot 80 ms. Of those:
   the first container resumed from a template records them and the next ones have them written ahead of the
   guest by a thread of their own (`SnapshotMemory.WrittenPages`; containers.md, The sandbox, The pages a resumed
   machine writes): `rulic run --rm alpine:3.21 true`, 80 runs of each in turns, 61.3 ms before and 56.5 after.
-- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
-  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
-  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
-  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
   On macOS, where the restore copies the template rather than maps it, the list was some 270 pages of 16 KiB,
   written before the guest is entered, and the start did not change with it (48.1 ms without, 48.9 with), so none
   is recorded there. Nor on Windows, where the restore copies it too: 1,665 pages of 4 KiB, which saved about 1 ms
   of a container's start of 107 ms in one process.
+- 3 ms of a container's start resumed from its template were the agent's two starts through kwtty (its session,
+  its fork, the agent's exec, in a guest whose code was not translated yet). The template keeps the agent running
+  (`rulidoc serve`), which the resumed machine's host asks on kwtty's protocol, and which runs its own commands
+  without an exec (containers.md, The guest agent): 56.1 ms where it was 59.1, 80 runs of each in turns.
+- 4 ms of `run --rm` came after its command, deleting the container: its disk's blocks freed, which a file system
+  that discards online trims before the unlink returns (ext4 mounted with `discard`: a wait for each of its 31
+  extents), and as long again for each anonymous volume. The directory is moved into the store's `trash/` (a
+  rename) and deleted on the thread pool while the helper reports the exit (`StoreTrash`; containers.md,
+  milestone 3), and an AutoRemove container's exit is not recorded before it goes (0.4 ms). 40 runs of each in
+  turns, against the executable before: `run --rm alpine:3.21 true` 41.1 ms where it was 44.7,
+  `cat /etc/alpine-release` 47.7 where it was 52.9, and with an anonymous volume (`-v /data`) 52.0 where it was
+  63.0.
 
 What is left is the guest. Its kernel is at `/init` 27 ms after it is entered, of which 5 to 10 ms are the CPU
 engine's start (below). User space then takes 70 ms to the first program's result: the base's init and its
@@ -1886,9 +2017,8 @@ each, are the one workload that differs by more than its runs do among themselve
 
 What such an executable does not do, and what the spike leaves open:
 
-- One machine of each kernel at a time. The UP kernel's code keeps its instance in static fields, a loaded
-  assembly is loaded again for another machine, and what is linked is there once: a second machine of one CPU is
-  refused until the first is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
+- One machine of each kernel at a time. The host reserves the linked assembly for a machine
+  until that machine is taken apart. The SMP kernel's saved assembly (`kernel/unkernel.smp.cil.dll`) is
   linked beside it (`Rulidot.LinkedKernel.Smp` in the application's metadata), so that a machine of more than one
   CPU runs it: its code takes its state as an object (see Several CPUs), and every CPU of the machine runs its
   one compiled module (`LinuxMachine` takes its module for such a machine where the kernel file, or the lack of
@@ -2303,7 +2433,6 @@ Features:
   hosts it needs GL contexts that are not WGL's (EGL on Linux). The KMS scanout has no window of its own yet (the
   API gives its picture), and the cursor queue is ignored.
 - Disks over HTTP (range requests) and persistent copy-on-write overlays.
-- The memory64 kernel.
 - Guest programs and port forwards across a snapshot's restore (upstream keeps its detachable terminal sessions: see
   Snapshots).
 - Windows x64 / Arm64 testing and CI.

@@ -1,0 +1,8 @@
+{
+  // Node.js's workers (two threads and the main one) and bench.js on 1, 2 and 4 guest CPUs
+  "id": "smp.node", "set": "scaling", "title": "Scaling: Node.js on 1, 2 and 4 CPUs", "tier": "full",
+  "image": "node", "memory": 1024,
+  "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools", "/a64x": "repo:eng/a64x/bench" },
+  "env": { "BENCH_ONLY": "workers bench" }, "cpusSweep": [1, 2, 4],
+  "command": ["sh", "/bench/node.sh"], "requires": ["tools"], "timeout": 1800
+}

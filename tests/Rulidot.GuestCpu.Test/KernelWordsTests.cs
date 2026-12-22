@@ -4,9 +4,7 @@ using System.Text;
 namespace Rulidot.GuestCpu.Test;
 
 /// <summary>
-/// What the kernel's host and the kernel's CPU say to each other through the kernel (kernel/cpu/kw_emu.c: the
-/// kernel's exports kw_emu_option, kw_emu_text and kw_emu_close, which are calls of the CPU's kw_option, kw_text
-/// and kw_close): text in a page of the kernel's memory.
+/// The control exports of the CPU module exchange text in a page of the kernel's memory.
 /// </summary>
 public unsafe class KernelWordsTests
 {
@@ -19,15 +17,15 @@ public unsafe class KernelWordsTests
 
         public Kernel()
         {
-            object part = KwEmu.Open();
-            ((KwEmu.Part)part).Attach((nint)Memory, 0x10000);
-            _imports = ((KwEmu.Part)part).Imports;
+            var part = KernelCpu.Open();
+            part.Attach((nint)Memory, 0x10000);
+            _imports = part.Imports;
         }
 
         public int Option(string words)
         {
             Encoding.UTF8.GetBytes(words + "\0").CopyTo(new Span<byte>(Memory + Words, Size));
-            return ((Func<long, long, int>)_imports["kw_option"])(Words, Size);
+            return ((Func<long, long, int>)_imports[nameof(KernelCpu.Seat.Option)])(Words, Size);
         }
 
         public string Said => Marshal.PtrToStringUTF8((nint)(Memory + Words))!;
@@ -35,7 +33,7 @@ public unsafe class KernelWordsTests
         public string[] Lines(int kind)
         {
             List<string> lines = [];
-            for (int index = 0; ((Func<int, int, long, long, int>)_imports["kw_text"])(kind, index, Words, Size) is var length and >= 0; index++)
+            for (int index = 0; ((Func<int, int, long, long, int>)_imports[nameof(KernelCpu.Seat.Text)])(kind, index, Words, Size) is var length and >= 0; index++)
             {
                 Assert.Equal(length, Encoding.UTF8.GetByteCount(Said));
                 lines.Add(Said);
@@ -43,7 +41,7 @@ public unsafe class KernelWordsTests
             return [.. lines];
         }
 
-        public void Close() => ((Action)_imports["kw_close"])();
+        public void Close() => ((Action)_imports[nameof(KernelCpu.Seat.Close)])();
 
         public void Dispose()
         {

@@ -122,6 +122,7 @@ internal sealed partial class FunctionCompiler
             if (!unreachable || ins.Opcode is 0x05 or 0x0B)
             {
                 total.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+                if (_ctx.Memory64) total.AddMemory64(in ins, _ctx.GuardedMemory);
                 if (_stateArg >= 0) total.AddState(in ins, _ctx.GuardedMemory, _stateArg);
             }
             constantShift = (ins.Opcode == 0x41 && next is >= 0x74 and <= 0x76) || (ins.Opcode == 0x42 && next is >= 0x86 and <= 0x88);
@@ -268,6 +269,25 @@ internal sealed partial class FunctionCompiler
             }
         }
 
+        /// <summary>
+        /// Adds what <see cref="EmitAddress"/> emits more, or less, for a memory64 (<see cref="CompilationContext.Memory64"/>)
+        /// than <see cref="Add(in Instruction, bool, int, bool)"/> counts for a 32-bit memory: on a guarded memory the
+        /// mask of the address (ldloc, and); checked, no widening of the address, and with an offset the test that the
+        /// address and the offset do not wrap around (ldloc, ldc.i8, blt.un). memory.size does not narrow its pages.
+        /// </summary>
+        public void AddMemory64(in Instruction ins, bool guarded)
+        {
+            if (ins.Opcode == 0x3F)
+            {
+                Add(-1, -1);
+                return;
+            }
+            if (!(ins.Opcode is >= 0x28 and <= 0x3E || IsSimdAccess(in ins) || IsAtomicAccess(in ins))) return;
+            if (guarded) Add(2, 2, 0, 1);
+            else if (ins.Imm != 0) Add(15, 2, 1, 1);
+            else Add(-1, -1);
+        }
+
         private static int I32ConstBytes(int value) => value is >= -1 and <= 8 ? 1 : value is >= sbyte.MinValue and <= sbyte.MaxValue ? 2 : 5;
 
         /// <summary>The IL that adds a memory access's offset: the constant and the add.</summary>
@@ -327,6 +347,7 @@ internal sealed partial class FunctionCompiler
             if (!unreachable || ins.Opcode is 0x05 or 0x0B)
             {
                 cost.Add(in ins, _ctx.GuardedMemory, next, constantShift);
+                if (_ctx.Memory64) cost.AddMemory64(in ins, _ctx.GuardedMemory);
                 if (_stateArg >= 0) cost.AddState(in ins, _ctx.GuardedMemory, _stateArg);
             }
             constantShift = (ins.Opcode == 0x41 && next is >= 0x74 and <= 0x76) || (ins.Opcode == 0x42 && next is >= 0x86 and <= 0x88);
@@ -670,6 +691,7 @@ internal sealed partial class FunctionCompiler
         }
 
         _ctrl.Add(new Ctrl { Kind = CtrlKind.Outline, Height = 0 });
+        (_codeStart, _codeEnd) = (region.Start, region.Stop);
         var code = _body.Code.Span[region.Start..region.Stop];
         var reader = new InstructionReader(code);
         while (reader.Read(out var ins))

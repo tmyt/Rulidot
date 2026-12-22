@@ -1,0 +1,6 @@
+{
+  // An ext4 volume: 20,000 small files made, renamed, read again, removed, and a tree copied (eng/a64x/bench/os/ext4-work.sh)
+  "id": "ext4", "set": "storage", "title": "ext4 on a volume", "tier": "standard",
+  "image": "debian", "mounts": { "/a64x": "repo:eng/a64x/bench", "/data": "volume:" },
+  "command": ["bash", "/a64x/os/ext4-work.sh", "/data/w", "20000"], "timeout": 1800
+}

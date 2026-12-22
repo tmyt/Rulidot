@@ -58,8 +58,8 @@ internal sealed partial class FunctionCompiler
                         vector = Temp(ValType.V128, 0);
                         _il.Emit(OpCodes.Stloc, vector);
                     }
-                    Pop(ValType.I32);
-                    EmitAddress(ins.Imm, SimdInstructions.AccessSize(sub));
+                    PopAddress();
+                    EmitAddress(in ins, SimdInstructions.AccessSize(sub));
                     if (SimdAccessDirect(sub))
                     {
                         EmitSimdAccessDirect(sub, vector, ins.Lane);

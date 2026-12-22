@@ -49,7 +49,37 @@ internal sealed class ContainerFlags
     public readonly Argument<string> Image = ImageCommands.ImageArgument();
     public readonly Argument<string[]> Command = new("COMMAND") { Arity = ArgumentArity.ZeroOrMore, Description = "The command and its arguments (everything after IMAGE)" };
 
+    /// <summary>
+    /// A bundle's options (docs/bundles.md): <c>-e</c> takes patterns of the host's variables (<c>AWS_*</c>, <c>*</c>),
+    /// <c>--mount type=bind</c> takes <c>relative-to</c>, <c>-P</c> is the bundle's to apply, and
+    /// <c>--entrypoint</c> takes a JSON array.
+    /// </summary>
+    public bool Bundle { get; init; }
+
+    /// <summary>The options are only checked, as a bundle is made: host paths are kept as written, nothing is made.</summary>
+    public bool Validating { get; init; }
+
+    /// <summary>Make a bind's host directory that is missing, as Docker does (false: host paths are resolved, and nothing is made).</summary>
+    public bool CreateMissing { get; init; } = true;
+
+    /// <summary>The options a bundle cannot take (there is no store, no second container, no restart).</summary>
+    public IEnumerable<Option> NotInBundles => [Detach, DetachKeys, Label, NetworkAlias, Ip, Restart, HealthCmd, HealthInterval,
+        HealthTimeout, HealthRetries, HealthStartPeriod, HealthStartInterval, NoHealthcheck];
+
+    /// <summary>The options that are a container's (and so a bundle's to keep for its runs), not the command's that makes it.</summary>
+    public IEnumerable<Option> ContainerOptions => [Interactive, Tty, Env, EnvFile, Publish, PublishAll, Volume, Mount, Tmpfs, Network,
+        Hostname, AddHost, Entrypoint, Workdir, User, Memory, Cpus, StopSignal, StopTimeout];
+
     public Command AddTo(Command command, bool detachable)
+    {
+        AddOptionsTo(command, detachable);
+        command.Arguments.Add(Image);
+        command.Arguments.Add(Command);
+        return command;
+    }
+
+    /// <summary>Adds the options alone, without the image and the command.</summary>
+    public Command AddOptionsTo(Command command, bool detachable)
     {
         if (detachable)
         {
@@ -61,8 +91,19 @@ internal sealed class ContainerFlags
             NetworkAlias, Ip, Hostname, AddHost, Entrypoint, Workdir, User, Label, Memory, Cpus, Restart, HealthCmd, HealthInterval,
             HealthTimeout, HealthRetries, HealthStartPeriod, HealthStartInterval, NoHealthcheck, StopSignal, StopTimeout, Platform, Pull])
             command.Options.Add(option);
-        command.Arguments.Add(Image);
-        command.Arguments.Add(Command);
+        if (Bundle)
+        {
+            // (known, to be refused with a reason, but not offered)
+            foreach (var option in NotInBundles) option.Hidden = true;
+            Remove.Hidden = true;
+            Interactive.Description = "Keep stdin open (a bundle's default; --interactive=false closes it)";
+            Tty.Description = "Allocate a terminal (a bundle's default: when its stdin and stdout are one)";
+            PublishAll.Description = "Publish the image's exposed ports on 127.0.0.1, each under its own number where it is free (80 as 8080 where it is not)";
+            Publish.Description = "Publish a port: [IP:][HOSTPORT:]PORT[/tcp|/udp]; or auto[:IP], what it listens on as it listens (on 127.0.0.1 by default, by -P's rule)";
+            Entrypoint.Description = "Override the image's entrypoint: a program, or a JSON array of words";
+            Env.Description = "Set an environment variable: K=V, K to take the host's where it runs, or a pattern of the host's (AWS_*, *)";
+            Command.Description = "The command it runs by default and its arguments, after -- (its arguments where it runs replace them)";
+        }
         return command;
     }
 
@@ -92,7 +133,7 @@ internal sealed class ContainerFlags
         }
     }
 
-    public ContainerSpec ToSpec(ContainerEngine engine, ParseResult parse)
+    public ContainerSpec ToSpec(ContainerEngine? engine, ParseResult parse)
     {
         // --network NAME (repeated for several), the aliases and address for the first; Docker's
         // --network name=NAME,alias=A,ip=IP too
@@ -135,15 +176,15 @@ internal sealed class ContainerFlags
         if (restartPolicy is { Mode: not ContainerRestartMode.No } && parse.GetValue(Remove))
             throw new FormatException("Conflicting options: --restart and --rm");
 
-        string image = parse.GetValue(Image)!;
+        string image = parse.GetResult(Image) is null ? "" : parse.GetValue(Image)!;
         var environment = new Dictionary<string, string>();
         foreach (string file in parse.GetValue(EnvFile) ?? [])
             foreach (string line in File.ReadAllLines(file))
-                if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) AddEnv(environment, line);
-        foreach (string entry in parse.GetValue(Env) ?? []) AddEnv(environment, entry);
+                if (line.Trim() is { Length: > 0 } entry && !entry.StartsWith('#')) AddEnv(environment, line, Bundle);
+        foreach (string entry in parse.GetValue(Env) ?? []) AddEnv(environment, entry, Bundle);
 
-        var ports = (parse.GetValue(Publish) ?? []).Select(ParsePort).ToList();
-        if (parse.GetValue(PublishAll))
+        var ports = (parse.GetValue(Publish) ?? []).Where(p => !(Bundle && IsAutomatic(p))).Select(ParsePort).ToList();
+        if (parse.GetValue(PublishAll) && engine is not null)
         {
             var config = engine.Images.GetConfig(engine.Images.Get(image)).Config;
             foreach (string exposed in config?.ExposedPorts?.Keys ?? [])
@@ -160,12 +201,12 @@ internal sealed class ContainerFlags
             labels[eq < 0 ? label : label[..eq]] = eq < 0 ? "" : label[(eq + 1)..];
         }
 
-        string[] command = parse.GetValue(Command) ?? [];
+        string[] command = parse.GetResult(Command) is null ? [] : parse.GetValue(Command) ?? [];
         return new ContainerSpec
         {
             Image = image,
             Name = parse.GetValue(Name),
-            Entrypoint = parse.GetValue(Entrypoint) is { } entrypoint ? entrypoint.Length == 0 ? [] : [entrypoint] : null,
+            Entrypoint = parse.GetValue(Entrypoint) is { } entrypoint ? ParseEntrypoint(entrypoint, Bundle) : null,
             Command = command.Length > 0 ? command : null,
             Environment = environment,
             WorkingDirectory = parse.GetValue(Workdir),
@@ -175,8 +216,8 @@ internal sealed class ContainerFlags
             Ports = ports,
             Mounts =
             [
-                .. (parse.GetValue(Volume) ?? []).Select(DockerSpecs.ParseBind),
-                .. (parse.GetValue(Mount) ?? []).Select(StorageCommands.ParseMount),
+                .. (parse.GetValue(Volume) ?? []).Select(v => DockerSpecs.ParseBind(v, resolve: !Validating, create: CreateMissing)),
+                .. (parse.GetValue(Mount) ?? []).Select(m => StorageCommands.ParseMount(m, resolve: !Validating, Bundle)),
                 .. (parse.GetValue(Tmpfs) ?? []).Select(StorageCommands.ParseTmpfs),
             ],
             Labels = labels,
@@ -194,6 +235,15 @@ internal sealed class ContainerFlags
             Networks = networks,
         };
     }
+
+    /// <summary>A bundle's <c>-p auto[:ADDRESS]</c>: what the container listens on, as it listens.</summary>
+    internal static bool IsAutomatic(string publish) => publish == "auto" || publish.StartsWith("auto:", StringComparison.Ordinal);
+
+    /// <summary>The address of a bundle's <c>-p auto[:ADDRESS]</c> (127.0.0.1 by default).</summary>
+    internal static System.Net.IPAddress AutomaticAddress(string publish)
+        => publish.Length <= 5 ? System.Net.IPAddress.Loopback
+            : System.Net.IPAddress.TryParse(publish[5..].Trim('[', ']'), out var address) ? address
+            : throw new FormatException($"-p {publish}: auto, or auto:ADDRESS (an address of the host's to listen on)");
 
     /// <summary>Docker's <c>--restart</c>.</summary>
     public static Option<string?> RestartOption() => new("--restart") { Description = "Restart policy: no (default), always, on-failure[:N], unless-stopped" };
@@ -225,12 +275,48 @@ internal sealed class ContainerFlags
     /// <summary>Docker's <c>--detach-keys</c>: the keys that end an attachment to a terminal.</summary>
     public static Option<string?> DetachKeysOption() => new("--detach-keys") { Description = $"The keys that detach from a container's terminal (default {Rulidot.Containers.DockerApi.DetachKeys.Default})" };
 
-    private static void AddEnv(Dictionary<string, string> environment, string entry)
+    private static void AddEnv(Dictionary<string, string> environment, string entry, bool patterns = false)
     {
         int eq = entry.IndexOf('=');
         if (eq == 0) throw new FormatException($"invalid environment variable: {entry}");
         if (eq > 0) environment[entry[..eq]] = entry[(eq + 1)..];
+        else if (patterns && entry.AsSpan().IndexOfAny('*', '?') >= 0)
+        {
+            foreach (System.Collections.DictionaryEntry variable in System.Environment.GetEnvironmentVariables())
+                if (variable.Key is string name && variable.Value is string value && MatchesPattern(name, entry) && (entry != "*" || !NotPassedByStar(name)))
+                    environment[name] = value;
+        }
         else if (System.Environment.GetEnvironmentVariable(entry) is { } value) environment[entry] = value;
+    }
+
+    // A name against a pattern of * (any run) and ? (one character); on Windows, whatever the case, as its names are
+    internal static bool MatchesPattern(string name, string pattern)
+    {
+        var options = OperatingSystem.IsWindows() ? System.Text.RegularExpressions.RegexOptions.IgnoreCase : System.Text.RegularExpressions.RegexOptions.None;
+        string regex = "^" + System.Text.RegularExpressions.Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$";
+        return System.Text.RegularExpressions.Regex.IsMatch(name, regex, options | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
+
+    // What -e '*' leaves out: variables that mean something else in the guest, where the image's own are what its programs need
+    private static bool NotPassedByStar(string name)
+        => name.ToUpperInvariant() is "PATH" or "HOME" or "USER" or "LOGNAME" or "SHELL" or "PWD" or "OLDPWD" or "TMP" or "TEMP" or "TMPDIR"
+            or "HOSTNAME" or "TERM" or "_" or "SHLVL"
+            || name.StartsWith("LD_", StringComparison.OrdinalIgnoreCase) || name.StartsWith("RULIDOT_", StringComparison.OrdinalIgnoreCase);
+
+    // --entrypoint: one program, as Docker's run; a bundle's also takes a JSON array (["git", "-c", "x=y"]), as a Dockerfile does
+    private static IReadOnlyList<string> ParseEntrypoint(string text, bool bundle)
+    {
+        if (text.Length == 0) return [];
+        if (!bundle || !text.TrimStart().StartsWith('[')) return [text];
+        try
+        {
+            var array = System.Text.Json.Nodes.JsonNode.Parse(text)?.AsArray() ?? throw new FormatException("null");
+            return [.. array.Select(e => e?.GetValue<string>() ?? throw new FormatException("null"))];
+        }
+        catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or FormatException)
+        {
+            throw new FormatException($"--entrypoint {text}: not a JSON array of strings ({e.Message})");
+        }
     }
 
     // [IP:][HOSTPORT:]PORT[/PROTOCOL], IPv6 addresses in brackets

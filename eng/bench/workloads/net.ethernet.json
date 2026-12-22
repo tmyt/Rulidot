@@ -1,0 +1,13 @@
+{
+  "id": "net.ethernet", "set": "network", "title": "TCP over guest Ethernet to host loopback", "tier": "standard",
+  "kind": "host", "handler": "network", "implementations": ["rulidot"], "engines": ["jit"],
+  "requires": ["net-client"], "threshold": 0.10,
+  "metrics": {
+    "rx": { "label": "Guest RX, 32 MiB", "unit": "MiB/s" },
+    "rx.cpu": { "label": "RX process CPU time" },
+    "rx.alloc": { "label": "RX managed allocations", "unit": "MiB" },
+    "tx": { "label": "Guest TX, 96 MiB", "unit": "MiB/s" },
+    "tx.cpu": { "label": "TX process CPU time" },
+    "tx.alloc": { "label": "TX managed allocations", "unit": "MiB" }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  // The machine code against the host's hypervisor (KVM on Linux x64, WHP on Windows, Hypervisor.framework on macOS
+  // Apple silicon) in its two modes: run --subjects eng/bench/subjects/hypervisor.json. A subject the host cannot run
+  // (no /dev/kvm, no entitlement) is left out with a warning.
+  "subjects": [
+    { "id": "jit", "label": "JIT", "mode": "JIT", "build": "worktree", "engine": "jit" },
+    { "id": "hv_latency", "label": "hypervisor, latency", "mode": "hypervisor latency", "build": "worktree", "engine": "hypervisor-latency", "optional": true },
+    { "id": "hv_efficiency", "label": "hypervisor, efficiency", "mode": "hypervisor efficiency", "build": "worktree", "engine": "hypervisor-efficiency", "optional": true }
+  ]
+}

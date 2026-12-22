@@ -1,0 +1,7 @@
+{
+  // The .NET SDK's script on 1, 2 and 4 guest CPUs (dotnet build builds in parallel where it can)
+  "id": "smp.sdk", "set": "scaling", "title": "Scaling: the .NET SDK on 1, 2 and 4 CPUs", "tier": "full",
+  "image": "sdk", "memory": 2048, "mounts": { "/a64x": "repo:eng/a64x/bench" },
+  "command": ["sh", "/a64x/sdk-bench.sh", "/usr/share/dotnet", "/tmp/w"], "cpusSweep": [1, 2, 4], "timeout": 3600,
+  "hidden": ["*true", "*csc1", "*csc2", "*hello2"]
+}

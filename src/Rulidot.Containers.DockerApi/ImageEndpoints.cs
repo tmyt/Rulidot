@@ -18,7 +18,7 @@ internal static class ImageEndpoints
         router.Map("GET", "/images/{name*}/history", HistoryAsync);
         router.Map("POST", "/images/{name*}/push", c => throw new NotSupportedException("pushing images is not supported yet"));
         router.Map("GET", "/images/{name*}/get", c => throw new NotSupportedException("saving images is not supported yet"));
-        router.Map("POST", "/images/load", c => throw new NotSupportedException("loading images is not supported yet"));
+        router.Map("POST", "/images/load", LoadAsync);
         router.Map("POST", "/build", c => throw new NotSupportedException("building images is not supported yet"));
         router.Map("DELETE", "/images/{name*}", RemoveAsync);
     }
@@ -163,6 +163,32 @@ internal static class ImageEndpoints
         string status = result.Updated ? $"Status: Downloaded newer image for {name}" : $"Status: Image is up to date for {name}";
         await output.WriteAsync(Encoding.UTF8.GetBytes(new JsonObject { ["status"] = status }.ToJsonString(Json.Output) + "\r\n"), context.Aborted);
         context.State.Events.Publish("image", "pull", name, new Dictionary<string, string> { ["name"] = name });
+    }
+
+    /// <summary>
+    /// <c>POST /images/load</c> (<c>docker load</c>): the body is the archive; the answer, once it is loaded, Docker's
+    /// messages of what was (<c>{"stream":"Loaded image: alpine:3.21\n"}</c>), and an image event for each.
+    /// </summary>
+    private static async Task LoadAsync(ApiContext context)
+    {
+        if (context.Query("platform") is { Length: > 0 } platform && !IsGuestPlatform(platform))
+            throw new DockerApiException(400, $"only linux/arm64 images run here (asked for {platform})");
+        var lines = new List<string>();
+        var loaded = await context.Engine.Images.LoadAsync(context.Request.Body, new LoadLines(lines), context.Aborted);
+        var output = await context.Response.StartStreamAsync(200, "application/json");
+        foreach (string line in lines.Where(l => l.StartsWith("Loaded image", StringComparison.Ordinal)))
+            await output.WriteAsync(Encoding.UTF8.GetBytes(new JsonObject { ["stream"] = line + "\n" }.ToJsonString(Json.Output) + "\r\n"), context.Aborted);
+        foreach (var image in loaded)
+            foreach (string name in image.Tags.Count > 0 ? image.Tags.Select(t => ImageReference.Parse(t).FamiliarString) : [image.Image.Id])
+                context.State.Events.Publish("image", "load", name, new Dictionary<string, string> { ["name"] = name });
+    }
+
+    private sealed class LoadLines(List<string> lines) : IProgress<string>
+    {
+        public void Report(string value)
+        {
+            lock (lines) lines.Add(value);
+        }
     }
 
     internal static bool IsGuestPlatform(string platform)

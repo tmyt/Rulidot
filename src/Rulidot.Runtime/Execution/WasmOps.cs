@@ -35,6 +35,12 @@ public static unsafe class WasmOps
             : new WasmTrapException($"indirect call type mismatch (element {index})");
     }
 
+    /// <summary>The trap of a call_indirect through a table64, whose index is an i64.</summary>
+    public static Exception IndirectCallTrap64(long index, nint table, int size)
+        => (ulong)index >= (ulong)size
+            ? new WasmTrapException($"undefined element {(ulong)index} (table index out of bounds)")
+            : IndirectCallTrap((int)index, table, size);
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static Exception InvalidConversion(double value)
         => double.IsNaN(value) ? new WasmTrapException("invalid conversion to integer") : new WasmTrapException("integer overflow");
@@ -233,25 +239,70 @@ public static unsafe class WasmOps
         return delta == 0 ? (int)(size >> 16) : -1;
     }
 
+    // memory.fill and memory.copy are for the JIT to inline into the function that fills or copies, and are told so:
+    // a structure that is cleared or assigned has a constant count, which the runtime's own fill and copy then turn
+    // into a few vector stores in place. As a call each is the general loop behind two more calls, and the JIT
+    // inlines by its own estimate only the smallest of them (the 32-bit memory's, not the memory64's, whose checks
+    // are a little more IL: a kernel's system calls took 2 to 5% longer for it). What the check finds is thrown
+    // here, as the generated code throws its traps: a throw ends its block for the compiler, which a call of a
+    // method that only throws does not (unless the compiler may look into it), and then what the function holds in
+    // registers is kept across a call that never returns.
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void MemoryFill(int dest, int value, int count, byte* mem, ulong size)
     {
         ulong d = (uint)dest, n = (uint)count;
-        if (d + n > size) throw OutOfBounds(d + n);
+        if (d + n > size) throw BulkOutOfBounds(d, n);
         if (n != 0) NativeMemory.Fill(mem + d, (nuint)n, (byte)value);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void MemoryCopy(int dest, int src, int count, byte* mem, ulong size)
     {
         ulong d = (uint)dest, s = (uint)src, n = (uint)count;
-        if (d + n > size || s + n > size) throw OutOfBounds(Math.Max(d, s) + n);
+        if (d + n > size || s + n > size) throw BulkOutOfBounds(Math.Max(d, s), n);
         if (n != 0) Buffer.MemoryCopy(mem + s, mem + d, (long)(size - d), (long)n);
     }
+
+    /// <summary>The trap of a bulk memory instruction whose range ends past the memory (or past 2^64).</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public static Exception BulkOutOfBounds(ulong address, ulong count)
+        => OutOfBounds(address + count < address ? ulong.MaxValue : address + count);
 
     public static void MemoryInit(int dest, int src, int count, byte[]? segment, byte* mem, ulong size)
     {
         ulong d = (uint)dest, s = (uint)src, n = (uint)count;
         ulong segLen = (ulong)(segment?.Length ?? 0);
         if (d + n > size || s + n > segLen) throw OutOfBounds(d + n);
+        if (n != 0) segment.AsSpan((int)s, (int)n).CopyTo(new Span<byte>(mem + d, (int)n));
+    }
+
+    // A memory64's: the addresses and the counts are i64 (but memory.init's offset in its segment and its count,
+    // which are i32), and an address plus a count may pass 2^64
+
+    public static long MemoryGrow64(long delta, ulong size) => delta == 0 ? (long)(size >> 16) : -1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void MemoryFill64(long dest, int value, long count, byte* mem, ulong size)
+    {
+        ulong d = (ulong)dest, n = (ulong)count;
+        if (n > size || d > size - n) throw BulkOutOfBounds(d, n);
+        if (n != 0) NativeMemory.Fill(mem + d, (nuint)n, (byte)value);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void MemoryCopy64(long dest, long src, long count, byte* mem, ulong size)
+    {
+        ulong d = (ulong)dest, s = (ulong)src, n = (ulong)count;
+        if (n > size || d > size - n || s > size - n) throw BulkOutOfBounds(Math.Max(d, s), n);
+        if (n != 0) Buffer.MemoryCopy(mem + s, mem + d, (long)(size - d), (long)n);
+    }
+
+    public static void MemoryInit64(long dest, int src, int count, byte[]? segment, byte* mem, ulong size)
+    {
+        ulong d = (ulong)dest, s = (uint)src, n = (uint)count;
+        ulong segLen = (ulong)(segment?.Length ?? 0);
+        if (n > size || d > size - n || s + n > segLen) throw OutOfBounds(d + n < d ? ulong.MaxValue : d + n);
         if (n != 0) segment.AsSpan((int)s, (int)n).CopyTo(new Span<byte>(mem + d, (int)n));
     }
 

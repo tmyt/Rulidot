@@ -1,0 +1,7 @@
+{
+  // Six pages in Debian's headless Chromium, each in a browser started anew (eng/a64x/bench/browser/browser-bench.sh)
+  "id": "pages", "set": "browser", "title": "Headless Chromium: six pages", "tier": "full",
+  "kind": "base", "distro": "debian", "memory": 2048, "implementations": ["rulidot"],
+  "mounts": { "/br": "input:chromium/root", "/b": "repo:eng/a64x/bench/browser" },
+  "command": ["sh", "/b/browser-bench.sh", "/b"], "requires": ["chromium"], "timeout": 3600
+}

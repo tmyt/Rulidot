@@ -31,6 +31,87 @@ internal static class LayerCompression
         return blob;
     }
 
+    /// <summary>
+    /// A tar stream over a stream that need not seek (standard input, a request's body): plain, gzip or zstd by its
+    /// first bytes, which are read ahead and given back. xz and bzip2 are refused (the runtime has neither).
+    /// </summary>
+    public static Stream OpenTarStream(Stream source)
+    {
+        byte[] magic = new byte[6];
+        int read = source.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false);
+        var whole = new PrefixedStream(magic.AsMemory(0, read), source);
+        if (read >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) return new GZipStream(whole, CompressionMode.Decompress);
+        if (read >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd)
+        {
+            if (ZstandardStream is null) throw new NotSupportedException("the archive is compressed with zstd, which needs .NET 11 or later: decompress it first");
+            return (Stream)Activator.CreateInstance(ZstandardStream, whole, CompressionMode.Decompress, false)!;
+        }
+        if (read >= 6 && magic.AsSpan(0, 6).SequenceEqual((ReadOnlySpan<byte>)[0xFD, (byte)'7', (byte)'z', (byte)'X', (byte)'Z', 0]))
+            throw new NotSupportedException("the archive is compressed with xz: decompress it first (xz -d)");
+        if (read >= 3 && magic[0] == 'B' && magic[1] == 'Z' && magic[2] == 'h')
+            throw new NotSupportedException("the archive is compressed with bzip2: decompress it first (bzip2 -d)");
+        return whole;
+    }
+
+    /// <summary>Whether a file is a plain tar (not compressed): its diff ID is then its own digest.</summary>
+    public static bool IsPlain(string path)
+    {
+        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Span<byte> magic = stackalloc byte[4];
+        int read = RandomAccess.Read(file, magic, 0);
+        return !(read >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) && !(read >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd);
+    }
+
+    /// <summary>The media type of a layer by its first bytes, for an archive that names none (docker save's layer.tar).</summary>
+    public static string MediaTypeOf(string path)
+    {
+        using var file = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Span<byte> magic = stackalloc byte[4];
+        int read = RandomAccess.Read(file, magic, 0);
+        if (read >= 2 && magic[0] == 0x1f && magic[1] == 0x8b) return MediaTypes.DockerLayerGzip;
+        if (read >= 4 && magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) return MediaTypes.DockerLayerZstd;
+        return MediaTypes.DockerLayer;
+    }
+
+    /// <summary>Bytes read ahead, then the rest of the stream.</summary>
+    private sealed class PrefixedStream(ReadOnlyMemory<byte> prefix, Stream rest) : Stream
+    {
+        private ReadOnlyMemory<byte> _prefix = prefix;
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (_prefix.Length == 0) return rest.Read(buffer);
+            int n = Math.Min(buffer.Length, _prefix.Length);
+            _prefix.Span[..n].CopyTo(buffer);
+            _prefix = _prefix[n..];
+            return n;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_prefix.Length == 0) return await rest.ReadAsync(buffer, cancellationToken);
+            int n = Math.Min(buffer.Length, _prefix.Length);
+            _prefix[..n].CopyTo(buffer);
+            _prefix = _prefix[n..];
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     /// <summary>The digest of a layer's tar (its diff ID) and the tar's size.</summary>
     public static async Task<(string DiffId, long Size)> ComputeDiffIdAsync(string blobPath, CancellationToken cancellationToken)
     {

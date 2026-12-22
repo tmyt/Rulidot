@@ -364,6 +364,7 @@ public class SnapshotTests
         {
             Fingerprint = "Linux version 7.3.8+ (test) #1 SMP",
             Cpus = 2,
+            Memory64 = true,
             Memory = SnapshotMemory.Copy(memory, default, 0, out _),
             FreeBytes = 12345 * Page,
             MonotonicNanoseconds = 3_141_592_653,
@@ -415,6 +416,7 @@ public class SnapshotTests
 
         Assert.Equal(snapshot.Fingerprint, read.Fingerprint);
         Assert.Equal(2, read.Cpus);
+        Assert.True(read.Memory64);
         Assert.Equal(snapshot.Memory.Size, read.Memory.Size);
         Assert.Equal(1, read.Memory.ChunkCount);
         var word = new byte[4];

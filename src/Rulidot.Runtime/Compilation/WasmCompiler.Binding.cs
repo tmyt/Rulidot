@@ -16,7 +16,7 @@ public static partial class WasmCompiler
 
     /// <summary>What of the generated state and code the binding sets, reads and calls.</summary>
     private sealed record BindingParts(TypeBuilder State, ConstructorBuilder? StateConstructor, FieldBuilder Memory, FieldBuilder MemorySize,
-        FieldBuilder[] Limits, FieldBuilder Table, FieldBuilder TableOwner, FieldBuilder PassiveData, FieldBuilder[] Globals,
+        FieldBuilder[] Limits, FieldBuilder MemoryMask, FieldBuilder Table, FieldBuilder TableOwner, FieldBuilder PassiveData, FieldBuilder[] Globals,
         FieldBuilder[] Imports, Type[] ImportTypes, Dictionary<string, FieldBuilder> ImportObjects, MethodBuilder[] Functions,
         List<MethodBuilder> Fills, Dictionary<string, MethodBuilder> Entries);
 
@@ -75,7 +75,7 @@ public static partial class WasmCompiler
         else il.Emit(OpCodes.Newobj, parts.StateConstructor!);
         il.Emit(OpCodes.Ret);
 
-        // SetMemory(state, memory, size, limit1, limit2, limit4, limit8)
+        // SetMemory(state, memory, size, limit1, limit2, limit4, limit8, addressMask)
         il = Override(nameof(WasmBinding.SetMemory));
         State(il);
         il.Emit(OpCodes.Ldarg_2);
@@ -89,6 +89,9 @@ public static partial class WasmCompiler
             il.Emit(OpCodes.Ldarg_S, (byte)(4 + l));
             Store(il, parts.Limits[l]);
         }
+        State(il);
+        il.Emit(OpCodes.Ldarg_S, (byte)(4 + parts.Limits.Length));
+        Store(il, parts.MemoryMask);
         il.Emit(OpCodes.Ret);
 
         // SetImport(state, import, function): the delegate where it is of the import's type

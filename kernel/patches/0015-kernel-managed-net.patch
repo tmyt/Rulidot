@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Mon, 21 Dec 2026 02:55:00 +0000
+Subject: [PATCH] kernel: link the Rulidot Ethernet driver
+
+---
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -29,5 +29,5 @@
+ wasm-add-the-Wasm-WebAssembly-architecture.patch
+ wasm-kwblk-host-backed-block-devices.patch
+-wasm-kwnet-an-Ethernet-device-backed-by-the-JavaScri.patch
++wasm-managed-net.patch
+ wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
+ wasm-managed-input.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -160,5 +160,5 @@
+ +# CONFIG_ETHERNET is not set
+ +# CONFIG_WLAN is not set
+-+CONFIG_KWNET=y
+++CONFIG_RULIDOT_NET=y
+ +# rulidot-input: virtual keyboard, mouse and tablet via evdev
+ +CONFIG_INPUT=y
+diff --git a/kernel/patches/linux/wasm-managed-net.patch b/kernel/patches/linux/wasm-managed-net.patch
+new file mode 100644
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-net.patch
+@@ -0,0 +1,268 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Codex <codex@openai.com>
++Date: Mon, 21 Dec 2026 02:55:00 +0000
++Subject: [PATCH] wasm: bind Ethernet operations to the rulidot-net driver
++
++---
++diff --git a/drivers/net/Kconfig b/drivers/net/Kconfig
++--- a/drivers/net/Kconfig
+++++ b/drivers/net/Kconfig
++@@ -58,2 +58,8 @@ config BONDING
++
+++config RULIDOT_NET
+++	bool "Rulidot Ethernet driver"
+++	depends on WASM
+++	help
+++	  Provide Linux Ethernet bindings for a linked C# driver.
+++
++ config DUMMY
++diff --git a/drivers/net/Makefile b/drivers/net/Makefile
++--- a/drivers/net/Makefile
+++++ b/drivers/net/Makefile
++@@ -12,2 +12,3 @@
++ obj-$(CONFIG_DUMMY) += dummy.o
+++obj-$(CONFIG_RULIDOT_NET) += rulidot_net.o
++ obj-$(CONFIG_WIREGUARD) += wireguard/
++diff --git a/drivers/net/rulidot_net.c b/drivers/net/rulidot_net.c
++new file mode 100644
++--- /dev/null
+++++ b/drivers/net/rulidot_net.c
++@@ -0,0 +1,238 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux bindings for the linked Rulidot C# Ethernet driver. Based on
+++ * unkernel drivers/net/kwnet.c (Copyright 2026 Pooya Parsa).
+++ * Keep Linux object layout, macros and callback signatures on this side.
+++ * There is one device, shared by all CPUs and included in a snapshot.
+++ */
+++#include <linux/etherdevice.h>
+++#include <linux/init.h>
+++#include <linux/interrupt.h>
+++#include <linux/module.h>
+++#include <linux/netdevice.h>
+++#include <linux/skbuff.h>
+++#include <linux/workqueue.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++static unsigned int mtu = ETH_DATA_LEN;
+++module_param(mtu, uint, 0444);
+++MODULE_PARM_DESC(mtu, "initial MTU (default 1500)");
+++
+++struct part { u64 address, length; };
+++
+++#define RX_BATCH 64
+++
+++struct link {
+++	struct net_device *dev;
+++	struct napi_struct napi;
+++	struct sk_buff_head txq;
+++	struct work_struct work;
+++	u8 *bounce;
+++	struct part parts[1 + MAX_SKB_FRAGS];
+++	u64 slots[RX_BATCH];
+++	struct sk_buff *rx[RX_BATCH];
+++};
+++
+++#define DRIVER(name) __attribute__((import_module("rulidot_net"), import_name(#name)))
+++#define API(ret, name, ...) \
+++	ret rn_##name(__VA_ARGS__) __attribute__((export_name("rulidot_net_" #name), used)); \
+++	ret rn_##name(__VA_ARGS__)
+++
+++int rn_driver_init(u8 *, unsigned int) DRIVER(Init);
+++int rn_driver_open(struct link *, int) DRIVER(Up);
+++int rn_driver_stop(struct link *) DRIVER(Down);
+++void rn_driver_irq(struct link *) DRIVER(Interrupt);
+++int rn_driver_poll(struct link *, u64 *, int) DRIVER(Poll);
+++void rn_driver_tx(struct link *, struct sk_buff *, int, struct part *) DRIVER(Transmit);
+++void rn_driver_drain(struct link *, struct part *) DRIVER(Drain);
+++
+++static int poll(struct napi_struct *napi, int budget)
+++{
+++	struct link *p = container_of(napi, struct link, napi);
+++
+++	return rn_driver_poll(p, p->slots, budget);
+++}
+++
+++static irqreturn_t interrupt(int irq, void *data)
+++{
+++	rn_driver_irq(data);
+++	return IRQ_HANDLED;
+++}
+++
+++static void drain(struct work_struct *work)
+++{
+++	struct link *p = container_of(work, struct link, work);
+++
+++	rn_driver_drain(p, p->parts);
+++}
+++
+++static netdev_tx_t xmit(struct sk_buff *skb, struct net_device *dev)
+++{
+++	struct link *p = netdev_priv(dev);
+++
+++	rn_driver_tx(p, skb, IS_ENABLED(CONFIG_SMP) ? smp_processor_id() : -1, p->parts);
+++	return NETDEV_TX_OK;
+++}
+++
+++static int link_open(struct net_device *dev)
+++{
+++	return rn_driver_open(netdev_priv(dev), IS_ENABLED(CONFIG_SMP));
+++}
+++
+++static int link_stop(struct net_device *dev)
+++{
+++	return rn_driver_stop(netdev_priv(dev));
+++}
+++
+++static const struct net_device_ops ops = {
+++	.ndo_open = link_open,
+++	.ndo_stop = link_stop,
+++	.ndo_start_xmit = xmit,
+++	.ndo_set_mac_address = eth_mac_addr,
+++	.ndo_validate_addr = eth_validate_addr,
+++};
+++
+++API(struct link *, alloc, void)
+++{
+++	struct net_device *dev = alloc_etherdev(sizeof(struct link));
+++	struct link *p;
+++
+++	if (!dev)
+++		return NULL;
+++	p = netdev_priv(dev);
+++	p->dev = dev;
+++	return p;
+++}
+++
+++API(int, buffer, struct link *p, int size)
+++{
+++	p->bounce = kvmalloc(size, GFP_KERNEL);
+++	return p->bounce ? 0 : -ENOMEM;
+++}
+++
+++API(void, release, struct link *p)
+++{
+++	kvfree(p->bounce);
+++	free_netdev(p->dev);
+++}
+++
+++API(void, configure, struct link *p, u8 *mac, unsigned int size, unsigned int max_mtu)
+++{
+++	struct net_device *dev = p->dev;
+++
+++	dev->netdev_ops = &ops;
+++	dev->hw_features = NETIF_F_SG | NETIF_F_HW_CSUM | NETIF_F_TSO;
+++	dev->features = dev->hw_features | NETIF_F_RXCSUM;
+++	dev->max_mtu = max_mtu;
+++	dev->mtu = size;
+++	if (is_valid_ether_addr(mac))
+++		eth_hw_addr_set(dev, mac);
+++	else
+++		eth_hw_addr_random(dev);
+++	skb_queue_head_init(&p->txq);
+++	INIT_WORK(&p->work, drain);
+++}
+++
+++API(void, add_napi, struct link *p) { netif_napi_add(p->dev, &p->napi, poll); }
+++API(void, del_napi, struct link *p) { netif_napi_del(&p->napi); }
+++API(int, request, struct link *p)
+++{
+++	return request_irq(WASM_IRQ_NET, interrupt, 0, "rulidot-net", p);
+++}
+++API(void, unrequest, struct link *p) { free_irq(WASM_IRQ_NET, p); }
+++API(int, register_dev, struct link *p) { return register_netdev(p->dev); }
+++API(void, enable, struct link *p) { napi_enable(&p->napi); }
+++API(void, disable, struct link *p) { napi_disable(&p->napi); }
+++API(void, carrier_on, struct link *p) { netif_carrier_on(p->dev); }
+++API(void, carrier_off, struct link *p) { netif_carrier_off(p->dev); }
+++API(void, start, struct link *p) { netif_start_queue(p->dev); }
+++API(void, stop, struct link *p) { netif_stop_queue(p->dev); }
+++API(void, schedule, struct link *p) { napi_schedule(&p->napi); }
+++API(void, kick, void)
+++{
+++#ifdef CONFIG_SMP
+++	kw_irq_raise(0, BIT(WASM_IRQ_NET));
+++#endif
+++}
+++API(int, complete, struct link *p, int count) { return napi_complete_done(&p->napi, count); }
+++
+++API(void *, allocate_skb, struct link *p, int index, int len)
+++{
+++	struct sk_buff *skb = napi_alloc_skb(&p->napi, len);
+++
+++	p->rx[index] = skb;
+++	return skb ? skb_put(skb, len) : NULL;
+++}
+++
+++API(void, gro, struct link *p, int index)
+++{
+++	struct sk_buff *skb = p->rx[index];
+++
+++	skb->protocol = eth_type_trans(skb, p->dev);
+++	skb->ip_summed = CHECKSUM_UNNECESSARY;
+++	napi_gro_receive(&p->napi, skb);
+++}
+++
+++API(void, rx_stats, struct link *p, int packets, int bytes, int dropped)
+++{
+++	p->dev->stats.rx_packets += packets;
+++	p->dev->stats.rx_bytes += bytes;
+++	p->dev->stats.rx_dropped += dropped;
+++}
+++
+++API(int, queued, struct link *p) { return !skb_queue_empty_lockless(&p->txq); }
+++API(void, enqueue, struct link *p, struct sk_buff *skb) { skb_queue_tail(&p->txq, skb); }
+++API(void, queue_work, struct link *p) { queue_work_on(0, system_highpri_wq, &p->work); }
+++API(struct sk_buff *, dequeue, struct link *p) { return skb_dequeue(&p->txq); }
+++API(void, cancel, struct link *p) { cancel_work_sync(&p->work); }
+++API(void, purge, struct link *p) { skb_queue_purge(&p->txq); }
+++API(void, bh_disable, void) { local_bh_disable(); }
+++API(void, bh_enable, void) { local_bh_enable(); }
+++
+++API(int, length, struct sk_buff *skb) { return skb->len; }
+++API(void *, linear, struct sk_buff *skb) { return skb_is_nonlinear(skb) ? NULL : skb->data; }
+++API(int, head, struct link *p, struct sk_buff *skb)
+++{
+++	if (skb_has_frag_list(skb) || !skb_frags_readable(skb))
+++		return -1;
+++	p->parts[0].address = (u64)skb->data;
+++	p->parts[0].length = skb_headlen(skb);
+++	return skb_shinfo(skb)->nr_frags;
+++}
+++
+++API(int, fragment, struct link *p, struct sk_buff *skb, int index)
+++{
+++	const skb_frag_t *frag = &skb_shinfo(skb)->frags[index];
+++	const void *addr = skb_frag_address_safe(frag);
+++
+++	p->parts[index + 1].address = (u64)addr;
+++	p->parts[index + 1].length = skb_frag_size(frag);
+++	return addr != NULL;
+++}
+++
+++API(void *, copy, struct link *p, struct sk_buff *skb)
+++{
+++	return skb_copy_bits(skb, 0, p->bounce, skb->len) ? NULL : p->bounce;
+++}
+++
+++API(void, sent, struct link *p, int len)
+++{
+++	p->dev->stats.tx_packets++;
+++	p->dev->stats.tx_bytes += len;
+++}
+++API(void, dropped, struct link *p) { p->dev->stats.tx_dropped++; }
+++API(void, consume, struct sk_buff *skb) { dev_consume_skb_any(skb); }
+++
+++static int __init rulidot_net_init(void)
+++{
+++	u8 mac[ETH_ALEN];
+++	int err = rn_driver_init(mac, mtu);
+++
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-net: no host network\n");
+++		return 0;
+++	}
+++	return err;
+++}
+++device_initcall(rulidot_net_init);

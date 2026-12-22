@@ -34,8 +34,13 @@ public sealed class VolumeInUseException(string message) : Exception(message);
 public sealed partial class VolumeService
 {
     private readonly string _directory;
+    private readonly StoreTrash _trash;
 
-    internal VolumeService(string storeDirectory) => _directory = Path.Combine(storeDirectory, "volumes");
+    internal VolumeService(string storeDirectory, StoreTrash trash)
+    {
+        _directory = Path.Combine(storeDirectory, "volumes");
+        _trash = trash;
+    }
 
     /// <summary>The containers that mount a volume (set by the engine).</summary>
     internal Func<string, IReadOnlyList<string>> UsedBy { get; set; } = _ => [];
@@ -114,7 +119,9 @@ public sealed partial class VolumeService
         {
             throw new VolumeInUseException($"remove {name}: volume is in use by a running container");
         }
-        Directory.Delete(VolumeDirectory(name), recursive: true);
+        // Out of the list at once, its disk deleted after (StoreTrash)
+        if (!_trash.TryMove(VolumeDirectory(name))) Directory.Delete(VolumeDirectory(name), recursive: true);
+        _trash.Empty();
     }
 
     /// <summary>Removes the volumes no container mounts: the anonymous ones, or with <paramref name="all"/> every one.</summary>

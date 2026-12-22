@@ -1,0 +1,8 @@
+{
+  // pgbench's read-only transactions with four clients on 1, 2 and 4 guest CPUs
+  "id": "smp.postgres", "set": "scaling", "title": "Scaling: PostgreSQL on 1, 2 and 4 CPUs", "tier": "full",
+  "image": "postgres", "memory": 2048, "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "env": { "BENCH_ONLY": "select", "BENCH_CLIENTS": "4" }, "cpusSweep": [1, 2, 4],
+  "command": ["sh", "/bench/postgres.sh"], "requires": ["tools"], "timeout": 1800,
+  "hidden": ["*ready", "*init"]
+}

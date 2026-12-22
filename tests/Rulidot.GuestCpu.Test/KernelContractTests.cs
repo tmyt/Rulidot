@@ -26,26 +26,19 @@ public unsafe class KernelContractTests
     private const uint LdrX1AtX2 = 0xF9400041, StrX1AtX2 = 0xF9000041, AddX0X0One = 0x91000400, LdxrX1AtX2 = 0xC85F7C41;
     private static uint MovzX(int d, int value) => 0xD2800000 | (uint)value << 5 | (uint)d;
 
-    /// <summary>
-    /// Every function of the contract is answered in each of the ways a kernel calls its CPU by: as a static
-    /// method (a kernel of one CPU whose assembly holds its CPU), as a method of an instance's object (an SMP
-    /// kernel, whose code is one for its CPUs and calls the object that each instance has), and as a delegate by
-    /// its name (a kernel that a host binds), with one signature. A function that one of them lacks is a kernel
-    /// that cannot be compiled that way: its import has nothing to call.
-    /// </summary>
+    /// <summary>Saved kernels call these methods directly. The runtime compiler binds the same ABI by name.</summary>
     [Fact]
     public void EveryFunctionOfTheContractIsAnsweredInEachWay()
     {
-        const BindingFlags Declared = BindingFlags.Public | BindingFlags.DeclaredOnly;
-        static string Signature(string name, MethodInfo m) => $"{m.ReturnType} {name}({string.Join(", ", m.GetParameters().Select(p => p.ParameterType))})";
-        static string[] Functions(Type type, BindingFlags kind)
-            => [.. type.GetMethods(Declared | kind).Where(m => m.Name.StartsWith("kw_", StringComparison.Ordinal)).Select(m => Signature(m.Name, m)).Order(StringComparer.Ordinal)];
-
-        string[] statics = Functions(typeof(KwEmu), BindingFlags.Static);
-        Assert.NotEmpty(statics);
-        Assert.Equal(statics, Functions(typeof(KwEmu.Part), BindingFlags.Instance));
-        var part = (KwEmu.Part)KwEmu.Open();
-        Assert.Equal(statics, part.Imports.Select(i => Signature(i.Key, i.Value.GetType().GetMethod("Invoke")!)).Order(StringComparer.Ordinal));
+        var part = KernelCpu.Open();
+        Assert.NotSame(part, KernelCpu.Open());
+        Assert.Equal(15, part.Imports.Count);
+        foreach (var (name, function) in part.Imports)
+        {
+            var method = typeof(KernelCpu.Seat).GetMethod(name, BindingFlags.Public | BindingFlags.Instance);
+            Assert.Equal(method, function.Method);
+            Assert.Same(part, function.Target);
+        }
     }
 
     /// <summary>A kernel's memory with its CPU: a root table, a struct kw_cpu, a struct kw_regs.</summary>
@@ -63,7 +56,7 @@ public unsafe class KernelContractTests
             // (a reservation of its own, as a kernel's memory is: a virtual machine is given it whole)
             _memory = OperatingSystem.IsWindows() ? (byte*)VirtualAlloc(0, Size, 0x3000, 0x04) : (byte*)NativeMemory.AlignedAlloc(Size, 65536);
             if (!OperatingSystem.IsWindows()) NativeMemory.Clear(_memory, Size);
-            var part = (KwEmu.Part)KwEmu.Open();
+            var part = KernelCpu.Open();
             part.Attach((nint)_memory, Size);
             _imports = part.Imports;
             if (how != "engine")
@@ -74,7 +67,7 @@ public unsafe class KernelContractTests
             foreach (string option in options) Option(option);
             try
             {
-                ((Action<long, long, int>)_imports["kw_cpu_init"])(Cpu, 4096, KernelCpu.AbiVersion);
+                ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
             }
             catch (InvalidOperationException e) when (how != "engine")
             {
@@ -89,23 +82,23 @@ public unsafe class KernelContractTests
         public void Option(string words)
         {
             Encoding.UTF8.GetBytes(words + "\0").CopyTo(new Span<byte>(_memory + Words, 4096));
-            Assert.Equal(0, ((Func<long, long, int>)_imports["kw_option"])(Words, 4096));
+            Assert.Equal(0, ((Func<long, long, int>)_imports[nameof(KernelCpu.Seat.Option)])(Words, 4096));
         }
 
         /// <summary>An option that the CPU does not take: why, as it says in the page.</summary>
         public string OptionRefused(string words)
         {
             Encoding.UTF8.GetBytes(words + "\0").CopyTo(new Span<byte>(_memory + Words, 4096));
-            Assert.Equal(-1, ((Func<long, long, int>)_imports["kw_option"])(Words, 4096));
+            Assert.Equal(-1, ((Func<long, long, int>)_imports[nameof(KernelCpu.Seat.Option)])(Words, 4096));
             var page = new Span<byte>(_memory + Words, 4096);
             return Encoding.UTF8.GetString(page[..page.IndexOf((byte)0)]);
         }
 
         /// <summary>kw_counter_is_clock.</summary>
-        public int CounterIsClock => ((Func<long, int>)_imports["kw_counter_is_clock"])(Cpu);
+        public int CounterIsClock => ((Func<long, int>)_imports[nameof(KernelCpu.Seat.CounterIsClock)])(Cpu);
 
         /// <summary>kw_crc32c: of bytes of the kernel's memory.</summary>
-        public uint Crc32c(uint crc, ulong at, ulong length) => (uint)((Func<int, long, long, int>)_imports["kw_crc32c"])((int)crc, (long)at, (long)length);
+        public uint Crc32c(uint crc, ulong at, ulong length) => (uint)((Func<int, long, long, int>)_imports[nameof(KernelCpu.Seat.Crc32c)])((int)crc, (long)at, (long)length);
 
         public Span<byte> Bytes(ulong at, int length) => new(_memory + at, length);
 
@@ -162,26 +155,26 @@ public unsafe class KernelContractTests
         public int Run(long budget = 200_000)
         {
             Left = budget;
-            return ((Func<long, long, int>)_imports["kw_run"])(Cpu, Regs);
+            return ((Func<long, long, int>)_imports[nameof(KernelCpu.Seat.Run)])(Cpu, Regs);
         }
 
-        public void SetSpace(ulong root) => ((Action<long, long>)_imports["kw_set_pgd"])(Cpu, (long)root);
+        public void SetSpace(ulong root) => ((Action<long, long>)_imports[nameof(KernelCpu.Seat.SetPgd)])(Cpu, (long)root);
 
         /// <summary>kw_cpu_init again: the CPU as new, in the address space it had (the block is cleared, so its words are written again).</summary>
         public void Init()
         {
-            ((Action<long, long, int>)_imports["kw_cpu_init"])(Cpu, 4096, KernelCpu.AbiVersion);
+            ((Action<long, long, int>)_imports[nameof(KernelCpu.Seat.CpuInit)])(Cpu, 4096, KernelCpu.AbiVersion);
             *(ulong*)(_memory + Cpu + 16) = Irq;
             SetSpace(Root);
         }
 
         /// <summary>kw_host_reset: the CPU forgets what it knew, its block as it is.</summary>
-        public void HostReset() => ((Action<long>)_imports["kw_host_reset"])(Cpu);
+        public void HostReset() => ((Action<long>)_imports[nameof(KernelCpu.Seat.Reset)])(Cpu);
 
         /// <summary>How many times the CPU's engine has forgotten all of its code, as its report says (kw_text).</summary>
         public int CodeForgotten()
         {
-            var text = (Func<int, int, long, long, int>)_imports["kw_text"];
+            var text = (Func<int, int, long, long, int>)_imports[nameof(KernelCpu.Seat.Text)];
             for (int index = 0; text(2, index, Words, 4096) is var length and >= 0; index++)
             {
                 string line = Encoding.UTF8.GetString(_memory + Words, length);
@@ -190,10 +183,10 @@ public unsafe class KernelContractTests
             throw new InvalidOperationException("the CPU's report says nothing of its code being forgotten");
         }
         /// <summary>kw_flush_icache: the kernel has given the page of its memory other contents.</summary>
-        public void Wrote(ulong physical) => ((Action<long, long, long>)_imports["kw_flush_icache"])(Cpu, (long)physical, 4096);
+        public void Wrote(ulong physical) => ((Action<long, long, long>)_imports[nameof(KernelCpu.Seat.FlushIcache)])(Cpu, (long)physical, 4096);
 
-        public void Flush(ulong start, ulong end) => ((Action<long, long, long>)_imports["kw_flush_tlb_range"])(Cpu, (long)start, (long)end);
-        public void FlushAll() => ((Action<long>)_imports["kw_flush_tlb_all"])(Cpu);
+        public void Flush(ulong start, ulong end) => ((Action<long, long, long>)_imports[nameof(KernelCpu.Seat.FlushRange)])(Cpu, (long)start, (long)end);
+        public void FlushAll() => ((Action<long>)_imports[nameof(KernelCpu.Seat.FlushAll)])(Cpu);
 
         /// <summary>
         /// Runs to the next event that is not the end of a slice, which may come at any time: in a virtual machine a slice
@@ -208,7 +201,7 @@ public unsafe class KernelContractTests
 
         public void Dispose()
         {
-            ((Action)_imports["kw_close"])();
+            ((Action)_imports[nameof(KernelCpu.Seat.Close)])();
             if (OperatingSystem.IsWindows()) VirtualFree((nint)_memory, 0, 0x8000); else NativeMemory.AlignedFree(_memory);
         }
 

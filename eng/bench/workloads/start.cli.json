@@ -1,0 +1,7 @@
+{
+  // docs/perf's cli_alpine: an alpine container from the CLI, its start to its exit on the host's clock
+  "id": "start.cli", "set": "start-up", "dataset": "startup", "title": "Start-up", "tier": "check",
+  "image": "alpine", "command": ["cat", "/etc/alpine-release"],
+  "repeat": 4, "hostTime": "cli_alpine",
+  "metrics": { "cli_alpine": { "label": "CLI: an alpine container's start to its exit" } }
+}

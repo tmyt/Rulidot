@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RulidotKernelFiles>false</RulidotKernelFiles>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Rulidot/Rulidot.csproj" />
+  </ItemGroup>
+  <Import Project="../../eng/LinkedKernel.targets" Condition="'$(RulidotAot)' == 'true'" />
+</Project>

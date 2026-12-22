@@ -17,7 +17,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 | Package | Description |
 |---|---|
 | `Rulidot` | `LinuxMachine`: boot Linux, run guest processes, mount directories or C# file systems, forward ports, add host commands and `/dev/*` devices, snapshot/restore |
-| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and AArch64 CPU engine; copied beside your app on build/publish (GPL-2.0) |
+| `Rulidot.Kernel` | Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies) and C# CPU, input and network modules, copied beside your app on build/publish (GPL-2.0) |
 | `Rulidot.Host` | Kernel host: WASI, task switcher, devices (block, vsock, 9P, network, virtio-gpu, balloon, rlcdev, sound) |
 | `Rulidot.Runtime` | WebAssembly-to-CIL compiler and linear memory runtime |
 | `Rulidot.Audio` | The host's speakers and microphone for the guest's sound card: WASAPI, AudioQueue, PulseAudio or ALSA |
@@ -26,7 +26,7 @@ Rulidot compiles the WebAssembly Linux kernel of [unkernel](https://github.com/p
 | `Rulidot.Aspire.Hosting` | Aspire without Docker: `builder.UseRulidotContainers()` runs AppHost containers in-process on Rulidot |
 | `Rulidot.Testcontainers` | Testcontainers without Docker: auto-starts Rulidot in the test process with zero test changes |
 | `Rulidot.Cli` | `rulidot` global .NET tool: boot Linux with an interactive or scripted console |
-| `rulic` | `rulic` global .NET tool: Docker-like CLI and Engine API daemon for containers |
+| `rulic` | `rulic` global .NET tool: Docker-like CLI and Engine API daemon for containers, and `rulic bundle` (an image as one executable) |
 
 ```bash
 # Run rulic directly without installing (.NET 10+):
@@ -35,6 +35,9 @@ dnx rulic -- run --rm -it alpine
 # Or install globally:
 dotnet tool install -g Rulidot.Cli   # rulidot
 dotnet tool install -g rulic         # rulic
+
+# Bundle an image and Rulidot into one executable (Native AOT rulic; not yet for macOS):
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe && ./nginx.exe
 ```
 
 ## Aspire Without Docker

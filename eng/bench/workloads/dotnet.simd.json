@@ -1,0 +1,8 @@
+{
+  // eng/bench/guest/simd: Vector128 loops of the runtime's JIT, the library's vectorized code, AES-GCM and SHA-256
+  "id": "dotnet.simd", "set": "simd", "title": ".NET in the guest: vectors and cryptography", "tier": "standard",
+  "image": "runtime-deps", "memory": 1024, "mounts": { "/apps": "input:guest-apps" },
+  "command": ["/apps/Rulidot.BenchSimd/Rulidot.BenchSimd"], "requires": ["guest-apps"], "timeout": 1800,
+  "env": { "DOTNET_gcServer": "0" },
+  "hidden": ["first.*"]
+}

@@ -124,12 +124,14 @@ public class PrecompiledKernelTests
     [Fact]
     public async Task ThePrecompiledKernelHasTheRuntimesHelpersInlined()
     {
-        string image = await PrecompileOrSkipAsync(WasmModule.Parse(File.ReadAllBytes(KernelOrSkip())));
+        var kernel = WasmModule.Parse(File.ReadAllBytes(KernelOrSkip()));
+        string image = await PrecompileOrSkipAsync(kernel);
         var called = ReadyToRunImports.CalledMethods(image);
         string ops = typeof(WasmOps).FullName!;
 
-        // The reader sees the calls into Rulidot.Runtime: the helper that makes an indirect call's trap is one
-        Assert.Contains((ops, nameof(WasmOps.IndirectCallTrap)), called);
+        // The reader sees the calls into Rulidot.Runtime: the helper that makes an indirect call's trap is one (of a
+        // table64's i64 index, in the kernel as upstream builds it)
+        Assert.Contains((ops, kernel.IsTable64 ? nameof(WasmOps.IndirectCallTrap64) : nameof(WasmOps.IndirectCallTrap)), called);
 
         // The small helpers (select, bit counts, rotations, reinterpretations) are part of the kernel's code: a
         // call would go through an import cell and the runtime's stub for the method, every time

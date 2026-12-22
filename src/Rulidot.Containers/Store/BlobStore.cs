@@ -80,6 +80,40 @@ internal sealed class BlobStore(string directory)
         }
     }
 
+    /// <summary>The SHA-256 digest of a file.</summary>
+    public static async Task<string> DigestOfFileAsync(string path, CancellationToken cancellationToken)
+    {
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan | FileOptions.Asynchronous);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(1 << 20);
+        try
+        {
+            int read;
+            while ((read = await file.ReadAsync(buffer, cancellationToken)) > 0) hash.AppendData(buffer, 0, read);
+            return Digests.FromHash(hash.GetHashAndReset());
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    /// <summary>
+    /// Takes a file of this store's file system as the blob of <paramref name="digest"/> (which its caller has checked):
+    /// moved into place, not copied; a blob that is there already stays, and the file is deleted.
+    /// </summary>
+    public void Adopt(string file, string digest)
+    {
+        string path = GetPath(digest);
+        System.IO.Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (File.Exists(path))
+        {
+            TryDelete(file);
+            return;
+        }
+        Publish(file, path);
+    }
+
     public void Delete(string digest) => TryDelete(GetPath(digest));
 
     private static void Publish(string temp, string path)

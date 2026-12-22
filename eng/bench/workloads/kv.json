@@ -1,0 +1,7 @@
+{
+  // eng/a64x/bench/kv.c: AdvSIMD kernels (strlen, memchr, sums, sum of absolute differences, byte planes)
+  "id": "kv", "set": "simd", "title": "AdvSIMD kernels (kv)", "tier": "check",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/kernels.sh", "kv"], "requires": ["tools"], "timeout": 900,
+  "hidden": ["first.*"]
+}

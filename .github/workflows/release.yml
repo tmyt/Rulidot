@@ -193,7 +193,7 @@ jobs:
             for rid in linux-x64 linux-arm64 osx-arm64 win-x64 win-arm64; do
               unzip -p "$id.$rid.$VERSION.nupkg" "tools/any/$rid/DotnetToolSettings.xml" | grep -q 'Runner="executable"'
               unzip -l "$id.$rid.$VERSION.nupkg" | grep -q "tools/any/$rid/kernel/COPYING"
-              if unzip -l "$id.$rid.$VERSION.nupkg" | grep -q 'unkernel.wasm\|Rulidot.Kernel.Cpu.dll'; then
+              if unzip -l "$id.$rid.$VERSION.nupkg" | grep -Eq 'unkernel[.]wasm|Rulidot[.]Kernel[.](Cpu|Modules)[.]dll'; then
                 echo "::error::$id.$rid carries the kernel's files beside its executable"; exit 1
               fi
             done
@@ -202,8 +202,9 @@ jobs:
           # The kernel's package carries the kernel; the host's (MIT) carries nothing of it
           unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/unkernel.wasm'
           unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/Rulidot.Kernel.Cpu.dll'
-          if unzip -l "Rulidot.Host.$VERSION.nupkg" | grep -q 'Rulidot.Kernel.Cpu.dll'; then
-            echo "::error::Rulidot.Host carries the kernel's CPU"; exit 1
+          unzip -l "Rulidot.Kernel.$VERSION.nupkg" | grep -q 'kernel/Rulidot.Kernel.Modules.dll'
+          if unzip -l "Rulidot.Host.$VERSION.nupkg" | grep -Eq 'Rulidot[.]Kernel[.](Cpu|Modules)[.]dll'; then
+            echo "::error::Rulidot.Host carries a kernel module"; exit 1
           fi
           unzip -p "Rulidot.$VERSION.nupkg" Rulidot.nuspec | grep -q "id=\"Rulidot.Kernel\" version=\"$VERSION\""
           # The Aspire integration carries its docker: framework-dependent, and native for each runtime identifier

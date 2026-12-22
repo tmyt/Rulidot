@@ -1,0 +1,6 @@
+{
+  // eng/a64x/bench/os/osb.c: system calls, faults, fork, exec, threads, signals (docs/process-start-performance.md)
+  "id": "osb", "set": "os", "title": "System calls and processes (osb)", "tier": "check",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/osb.sh"], "requires": ["tools"], "timeout": 1800
+}

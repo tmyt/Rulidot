@@ -1,0 +1,10 @@
+{
+  // Redis and redis-benchmark (50 clients) in one container: docs/perf's workload with the client in the guest
+  "id": "redis", "revision": 2, "set": "network", "title": "Redis 7 (redis-benchmark in the container, 50 clients)", "tier": "check",
+  "image": "redis", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/redis.sh"], "requires": ["tools"], "timeout": 900, "threshold": 0.10,
+  "metrics": {
+    "set": { "label": "SET" }, "get": { "label": "GET" },
+    "mem.peak": { "label": "Peak memory of the process tree" }
+  }
+}

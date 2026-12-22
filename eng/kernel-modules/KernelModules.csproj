@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackageLicenseExpression>GPL-2.0-only</PackageLicenseExpression>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rulidot.Kernel.Modules.Test" />
+    <ProjectReference Include="../../src/Rulidot.Host/Rulidot.Host.csproj" AdditionalProperties="RulidotKernelCpuBeside=false" />
+    <ProjectReference Include="../../kernel/cpu/Rulidot.Kernel.Cpu.csproj" />
+    <ProjectReference Include="../../kernel/modules/Rulidot.Kernel.Modules.csproj" />
+    <ProjectReference Include="../../kernel/samples/Rulidot.Kernel.Samples.csproj" />
+  </ItemGroup>
+</Project>

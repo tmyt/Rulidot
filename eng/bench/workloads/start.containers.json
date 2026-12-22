@@ -1,0 +1,10 @@
+{
+  // eng/start-bench.cs containers: containers one after another in one process, from templates
+  "id": "start.containers", "set": "start-up", "title": "Containers in one process", "tier": "standard",
+  "kind": "host", "handler": "start-containers", "image": "alpine", "implementations": ["rulidot"], "timeout": 900,
+  "metrics": {
+    "start": { "label": "A container's start (median of the later ones)" },
+    "run": { "label": "A container's making to its exit (median)" }
+  },
+  "hidden": ["first.*"]
+}

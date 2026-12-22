@@ -770,7 +770,7 @@ public sealed unsafe partial class CpuEngine
                             op->Imm = (long)imm6 | (inverts ? long.MinValue : 0);
                             if (opc == 3)
                             {
-                                op->Imm |= (ror ? 0x100 : 0) | (rd == 31 ? 0x200 : 0);
+                                op->Imm |= (ror ? 0x100L : 0) | (rd == 31 ? 0x200L : 0);
                                 return sf ? Kind.AndsShifted64 : Kind.AndsShifted32;
                             }
                             if (rd == 31) return Kind.Slow;

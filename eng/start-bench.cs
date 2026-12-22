@@ -6,7 +6,7 @@
 // after another, each from LinuxMachine.Create to the result of its first program, then restores of a snapshot of
 // the last; or containers one after another, each from its start to its exit.
 //
-//   dotnet run --file eng/start-bench.cs -c Release -- machines [--precompile] [--count N] [--memory MiB]
+//   dotnet run --file eng/start-bench.cs -c Release -- machines [--precompile] [--count N] [--memory MiB] [--cpus N]
 //   dotnet run --file eng/start-bench.cs -c Release -- containers IMAGE [--count N] [COMMAND...]
 //
 // machines: the base shell (no distro image, no network), the first machine of the process and then N more
@@ -25,11 +25,11 @@ using Rulidot.Host;
 
 if (args.Length == 0 || args[0] is not ("machines" or "containers") || (args[0] == "containers" && args.Length < 2))
 {
-    Console.Error.WriteLine("usage: start-bench.cs machines [--precompile] [--count N] [--memory MiB] | containers IMAGE [--count N] [COMMAND...]");
+    Console.Error.WriteLine("usage: start-bench.cs machines [--precompile] [--count N] [--memory MiB] [--cpus N] | containers IMAGE [--count N] [COMMAND...]");
     return 2;
 }
 
-int count = 11, memory = 256;
+int count = 11, memory = 256, cpus = 1;
 bool precompile = false;
 var rest = new List<string>();
 for (int i = 1; i < args.Length; i++)
@@ -39,6 +39,13 @@ for (int i = 1; i < args.Length; i++)
         case "--precompile": precompile = true; break;
         case "--count" when i + 1 < args.Length: count = int.Parse(args[++i]); break;
         case "--memory" when i + 1 < args.Length: memory = int.Parse(args[++i]); break;
+        case "--cpus" when args[0] == "machines":
+            if (++i == args.Length || !int.TryParse(args[i], out cpus) || cpus < 1)
+            {
+                Console.Error.WriteLine("--cpus requires a positive integer");
+                return 2;
+            }
+            break;
         default: rest.Add(args[i]); break;
     }
 }
@@ -55,6 +62,7 @@ if (args[0] == "machines")
     LinuxMachineOptions Options(KernelSnapshot? restore = null) => new()
     {
         MemoryMiB = memory,
+        Cpus = cpus,
         Precompile = precompile,
         Restore = restore,
         ConsoleCaptureLimit = 64 * 1024,
@@ -69,8 +77,10 @@ if (args[0] == "machines")
         await machine.StartAsync();
         double started = watch.Elapsed.TotalMilliseconds;
         var result = await machine.ExecuteAsync("/bin/true");
+        double total = watch.Elapsed.TotalMilliseconds;
         if (result.ExitCode != 0) throw new InvalidOperationException($"/bin/true: exit {result.ExitCode}");
-        return (watch.Elapsed.TotalMilliseconds, started, machine);
+        if (machine.CpusStarted != cpus) throw new InvalidOperationException($"Expected {cpus} CPUs, started {machine.CpusStarted}");
+        return (total, started, machine);
     }
 
     var boots = new List<double>();

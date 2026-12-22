@@ -35,6 +35,11 @@ changed.
 - **One thing found was wrong, not slow**: the kernel's flushes are counted in 32 bits, which a machine that faults
   pages all day counts through in half a day, and after that a page of code could be taken for compared when it was
   not (The count of flushes).
+- **Later, the memory64 kernel** took up to a seventh more for the system calls that are the kernel's own code
+  (`stat` and `mmap` 15%), which a method that the host's changes of speed do not blur showed, and of which
+  half or more was not the mask of its addresses: fills and copies that were no longer inlined, and constants
+  that were masked. With both changed it is 6 to 7% for those two and 4% for `open` and `fork`, under the JIT and
+  in the Native AOT executables alike (The memory64 kernel's system calls).
 - **What is left**, by size: the host's predictor of returns, which a way out of generated code leaves out of
   step (50 ns a system call); a page of code compared with what it was in every process that maps it (7% of a
   loop of process starts); the stack of a task that has died, unwound by an exception (5 µs a process); and the
@@ -413,6 +418,134 @@ run of the Debian loops in that session, five rounds, had medians from 0.40 to 1
 alike: the seven rounds above were taken again for it and agree with the table before. Not run: a browser, and
 several CPUs (their tests pass).
 
+## The memory64 kernel's system calls
+
+Since then the kernel is the wasm64 module as it is built, of a memory64, and no longer upstream's lowering of it
+to a 32-bit memory ([architecture.md](architecture.md), Guarded memory): only a memory64 can be larger than
+4 GiB. Its code masks an address where the lowered kernel's wrapped it to 32 bits, which was first put at 4 to 5%
+of a system call. It was more, and most of it was not the mask.
+
+### Measured beside a reference loop
+
+The comparisons above are medians of runs taken in turns, on a host whose timings "vary by a tenth from run to
+run and by more within minutes". Looked at closer, a virtual machine of this kind does three things to a loop of
+system calls, each larger than the difference looked for:
+
+- **The host's CPU is a quarter faster for some seconds now and then** (1.28 times: a loop of pure arithmetic
+  takes 61 ms or 75 ms). Every time measured moves with it, from one round of a loop to the next.
+- **What the host's other tenants do** takes the CPU's caches and the other hardware thread of its core: `stat`
+  took 290 ns, then 470 to 590 ns for seconds, while a loop of arithmetic that waits for one multiplication after
+  another slowed down by a tenth.
+- **Free page reporting**: what the guest frees is given back to the host every two seconds and found again page
+  by page. A `stat` took 250 to 550 ns from round to round with it, and 314 to 318 ns without
+  (`--no-free-page-reporting`).
+
+`eng/a64x/bench/os/sysr.c` therefore times every round of a system call's loop between two runs of a reference
+loop in the same process: the guest's own work and no system call, made so that the host's CPU is as busy with it
+as with a kernel's code (four chains that do not wait for each other, loads from 256 KiB, a branch that depends on
+the data), which the first two show in. `abr.py` boots the builds in turns, without free page reporting, and
+keeps the rounds whose reference loop ran at the host's usual speed (within 2% of where most of a run's rounds
+are); a round is its time as a multiple of its loop, a boot the median of its rounds, a build the median of its
+boots. On a host that is disturbed half of the time, half of the rounds count, and the boots of one build then
+agree within 1 to 2% (`stat`: 275 to 279 ns in five boots), where the plain medians of the same boots were 280 to
+460 ns.
+
+### What it cost
+
+The commit before the memory64 kernel, that commit and the changes below, each with its own kernel and saved
+assemblies, eight boots of each in turns (30 rounds a mode; ns at the host's usual speed, where the reference loop
+takes 15.0 ns; one x64 host, .NET 11.0.1):
+
+| | Lowered kernel | memory64 kernel | Now | memory64 by lowered | Now by lowered |
+|---|---|---|---|---|---|
+| `getppid` | 83.0 | 82.9 | 82.4 | 1.00 | 0.99 |
+| `read` of a byte of /dev/zero | 112.8 | 112.9 | 112.3 | 1.00 | 1.00 |
+| `write` of a byte to /dev/null | 98.6 | 98.4 | 96.8 | 1.00 | 0.98 |
+| `stat` | 277.2 | 319.7 | 293.9 | 1.15 | 1.06 |
+| `open` and `close` | 447.5 | 486.2 | 466.7 | 1.09 | 1.04 |
+| A byte into a pipe and out, one process | 303.5 | 314.2 | 308.9 | 1.04 | 1.02 |
+| `sched_yield` | 162.7 | 167.4 | 160.5 | 1.03 | 0.99 |
+| `mmap` and `munmap` | 992.5 | 1,142 | 1,063 | 1.15 | 1.07 |
+| A signal to oneself, handled | 639.7 | 709.0 | 675.3 | 1.11 | 1.06 |
+| A byte to another process and back | 5,340 | 5,485 | 5,408 | 1.03 | 1.01 |
+| `fork`, exit, `wait` | 31,945 | 33,478 | 33,186 | 1.05 | 1.04 |
+
+(A page's first write is the host's own fault under it, 0.85 to 0.9 µs in some boots and 1.0 µs in the others
+on every one of the three.)
+
+The way into the kernel and out of it is the engine's and the host's, and did not change; the calls that are the
+kernel's own code took up to a seventh longer.
+
+### Where it went
+
+By variants of the compiler on the one memory64 kernel (an experiment's switches, not in the repository), five to
+six boots of each in turns, `stat` as the example: 314.8 ns masked; 300.6 with `memory.fill` and `memory.copy`
+inlined; 288.3 with the constants of addresses left to their accesses as well; and with the addresses wrapped to
+32 bits as the lowered kernel's are, 281.9 and 275.4, for the lowered kernel's 277.6.
+
+- **`memory.fill` and `memory.copy` as calls**: 4.5% of `stat`, 2 to 2.5% of `sched_yield`, a signal and `fork`.
+  In a profile (`perf record -e cpu-clock`) the memory64 kernel's `stat` had `WasmOps.MemoryFill64` and the
+  runtime's `SpanHelpers.Fill` at 1.2% of all samples where the lowered kernel's had neither: `vfs_getattr_nosec`
+  clears 188 bytes, `filename_lookup` 224, the system call itself 192 and 88, and each was a call of the general
+  loop where the lowered kernel's code had three vector stores. Nothing in the kernel differed for it: the JIT
+  inlines the 32-bit memory's helper by its own estimate and not the memory64's.
+- **Constants under the mask**: 4% of `stat` and `open`, 3% of `sched_yield`, 7% of `mmap`. A field's offset is an
+  add before the load in this kernel's code, not the load's offset (the kernel is compiled with wrapping pointer
+  arithmetic), so every field of a structure had a mask of its own, and so had every variable at a constant
+  address.
+- **The mask of a pointer**, which is what is left: 4 to 7% of `stat`, `open`, `mmap` and a signal.
+- Not in it: the table64 (an indirect call's index is compared as 64 bits), and what `wasm-opt` makes of the kernel
+  without the lowering. The memory64 kernel compiled with wrapped addresses and inlined fills is the lowered
+  kernel's speed.
+
+What was changed, and why the second change is exact for a kernel, is in architecture.md (Guarded memory). The
+kernel's file is the same; its saved assemblies are compiled again.
+
+### The Native AOT executable
+
+The released executables have the same saved assemblies compiled ahead, with a profile
+(`eng/aot-pgo.mibc`). The three commits published so (`dotnet publish -r linux-x64 -p:RulidotAot=true`, each with
+its own profile), six boots of each in turns (the reference loop 14.8 ns):
+
+| | Lowered kernel | memory64 kernel | Now | memory64 by lowered | Now by lowered |
+|---|---|---|---|---|---|
+| `getppid` | 81.8 | 82.3 | 82.2 | 1.01 | 1.00 |
+| `read` of a byte of /dev/zero | 110.5 | 112.5 | 110.0 | 1.02 | 1.00 |
+| `write` of a byte to /dev/null | 97.0 | 98.8 | 97.4 | 1.02 | 1.00 |
+| `stat` | 248.2 | 283.8 | 256.1 | 1.14 | 1.03 |
+| `open` and `close` | 409.1 | 443.3 | 426.2 | 1.08 | 1.04 |
+| A byte into a pipe and out, one process | 276.5 | 291.7 | 282.5 | 1.06 | 1.02 |
+| `sched_yield` | 149.5 | 165.2 | 154.5 | 1.10 | 1.03 |
+| `mmap` and `munmap` | 923.9 | 1,013 | 970.7 | 1.10 | 1.05 |
+| A signal to oneself, handled | 548.6 | 605.4 | 589.5 | 1.10 | 1.07 |
+| A byte to another process and back | 4,890 | 5,034 | 5,032 | 1.03 | 1.03 |
+| `fork`, exit, `wait` | 31,995 | 32,869 | 32,652 | 1.03 | 1.02 |
+| A page's first write (a fault) | 975.1 | 992.8 | 981.0 | 1.02 | 1.01 |
+
+The memory64 kernel cost there what it cost the JIT's code, and the changes take off as much. Without the profile
+(`-p:RulidotAotPgo=false`), five boots: `stat` 276.3, 321.4 and 294.6 ns, `open` 439.2, 489.1 and 470.0,
+`mmap` 989.1, 1,144 and 1,064, a signal 682.1, 696.1 and 678.1 (the profile is a fifth of a signal, and less of
+the others).
+
+This compiler inlined the memory64's fills and copies already, by its profile, where the JIT did not. What it
+showed is how a helper's failure has to be written. The first form of the inlined helpers called a method for it
+that does nothing but throw (`void`, not to be inlined): the block of the call is not known to end there, so
+what the function has in registers is kept across it. Under the JIT that was a few moves. In the Native AOT
+executable with its profile a signal took 23% longer than on the memory64 kernel as it was (841.7 ns for 685.7,
+in every boot; the host was slower for these runs, its reference loop at 17.0 ns), and only there: 3% without
+the profile, and nothing with either change alone (668.5 ns with the constants alone, 698.0 with the helpers
+alone). All of it was in `kw_user_addr`, which walks the page table for
+each user address the kernel accesses, where `arch_do_signal_or_restart` calls it to write the signal's frame:
+9,849 samples for 6,421 in a profile (`perf record -e cpu-clock`), on the loads of the walk, in a function
+whose machine code was the same in both, called 33 times a signal in both (counted with a debugger's
+breakpoints), with nothing else in the profile changed. What differed was the caller: its frame was 0x178 bytes
+for 0x118, with the values kept across the four calls that never return. Moving every thread's stack (a
+preloaded library with a block in the static TLS, 64 to 3,072 bytes) changed nothing, nor did 4 KiB pages for the
+guest's memory (`RULIDOT_HUGEPAGES=0`); what the caller's code does to the callee's loads was not found. With
+the trap thrown in place, as generated code throws its own (`throw WasmOps.BulkOutOfBounds(...)`), the
+executable's signal is the memory64 kernel's less 3%, and the JIT's code gained as well (`stat` 282.8 ns for
+292.5, `mmap` 1,068 for 1,090, a signal 667.8 for 682.6, six boots).
+
 ## Reproducing
 
 ```bash
@@ -428,7 +561,11 @@ dotnet run eng/a64x/bench/os/unwind.cs -c Release    # an exception through N fr
 
 `--cpu-engine il` and `interpreter` for the other kinds of the engine; `-v` for the engine's counters. Two
 builds in turns: `BASE=<a build's directory> NEW=<another's> python3 eng/a64x/bench/os/ab.py 7 '<the guest's
-command>' [-- <options of the CLI>]`. The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
+command>' [-- <options of the CLI>]`. System calls by rounds beside a reference loop (The memory64 kernel's system
+calls): `BASE=... NEW=... python3 eng/a64x/bench/os/abr.py 6 30 ['stat:120000 open:60000']`, with `BUILDS` and
+`NAME_ENV` as for `ab.py` and `DUMP=FILE.json` to keep the rounds (`abr.py FILE.json` makes the table of them again).
+A build's directory may also be one of a Native AOT executable (`dotnet publish src/Rulidot.Cli -c Release -r
+linux-x64 -p:RulidotAot=true -o DIRECTORY`; `-p:StripSymbols=false` for `perf` and `objdump` to name its functions). The other workloads so: `BENCH=eng/a64x/bench ... ab.py 6 'sh
 /b/node/node-bench.sh /node' -- --distro debian --mem 2048 --mount <node-v22.12.0-linux-arm64>:/node:ro`, and
 `'sh /b/sdk-bench.sh /sdk /tmp/w'` with `--mount artifacts/guest-sdk:/sdk:ro` (`eng/fetch-guest-sdk.sh`).
 

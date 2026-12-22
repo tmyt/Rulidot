@@ -1,0 +1,7 @@
+{
+  // docs/perf's cli_uname: the base system (no image) from the CLI, uname -r
+  "id": "start.base", "set": "start-up", "dataset": "startup", "title": "Start-up", "tier": "check",
+  "kind": "base", "command": ["uname", "-r"],
+  "repeat": 3, "hostTime": "cli_uname",
+  "metrics": { "cli_uname": { "label": "CLI: the base system's uname -r" } }
+}

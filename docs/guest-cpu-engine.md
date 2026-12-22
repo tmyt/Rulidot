@@ -2049,19 +2049,13 @@ nothing that can be measured: a session of process starts and pipes has 3,830 fl
 with the rewritten functions returning after the engine's flush.) To have no kwemu, the kernel had to be built
 without it.
 
-**The kernel's end.** Upstream's build links kwemu into the kernel as a library (`KWEMU=`), and the kernel calls
-it by eleven functions: the ten of `include/kw_emu.h` and one for its profiler. `kernel/cpu/kw_emu.c` is those
-functions and nothing else, compiled with upstream's header and linked in kwemu's place: each of the contract's
-functions is a call of an import of the module `kw_emu` with the same name and arguments (`kw_cpu_init` with two
-more: the size of a CPU's block and the version of the contract, which the kernel was built with). `kw_abi_version`
-stays a function that returns the header's number, which the kernel compares before it has a CPU and upstream's
-bundler reads out of the module, and `kw_debug_last_stop` (which of kwemu's tiers saw the last stop) says none.
-`eng/build-kernel.sh` runs upstream's own build of the pinned commit with that library, and needs no Zig for it.
-Of upstream one number is changed, by the patch in `kernel/patches`: the size of a CPU's block in the kernel's
-memory, which is kwemu's 9 MiB upstream and one page here (the engine keeps its TLBs and its code outside the
-kernel's memory, and in the block 144 bytes), so that the guest has 9 MiB more for each CPU: 254,100K of 256 MiB
-where it had 244,888K. Binaryen, which lowers the kernel, puts most of the eleven into their callers, so that the kernel's
-functions call the imports themselves.
+**The kernel's end.** [The module linker](kernel-modules.md) generates calls from the Linux
+contract (`include/kw_emu.h`) to `rulidot_cpu`. It supplies the size of the CPU block and the
+contract version to `CpuInit`. The kernel checks `kw_abi_version` before setting up a CPU.
+`kw_debug_last_stop`, the profiler hook, reports no tier. The patched CPU block occupies one
+page. The engine keeps its TLBs and code outside kernel memory.
+
+The following measurements are from the original move away from upstream kwemu.
 
 | | With kwemu (and Rulidot's patches to it) | Without |
 |---|---|---|
@@ -2090,10 +2084,9 @@ functions call the imports themselves.
 - `kw_host_reset`, which a kernel restored from a snapshot calls in its new instance, makes the CPU as new but for
   those parts, which it reads back from the block: the engine of a restored machine is another process's.
 
-**The host** binds the imports of `kw_emu` to what the kernel's side gives for them, by name, and knows no more
-of them than that. `--cpu-engine` chooses how the engine runs the guest's code (below). Nothing is rewritten when the kernel is
-loaded, so its saved assembly (`kernel/unkernel.cil.dll`) is what runs: with `--cpu-native` the rewritten kernel
-was compiled at every start, a second or two. Without the kernel side's assembly the machine does not start.
+**The host** selects a kernel module by its import name. The standard saved kernels contain the
+CPU implementation. During startup compilation the host binds `rulidot_cpu` by name from the
+standalone assembly. `--cpu-engine` selects how guest code runs.
 
 **The engine as it is asked for.** `--cpu-engine NAME` (`LinuxMachineOptions.CpuEngine`; the desktop app takes it
 too) names what the engine makes of the guest's code: `interpreter`, nothing (its interpreter alone, The engine
@@ -2159,44 +2152,20 @@ GuestCpuIsOfTheKernelsAssembly`).
   side in it but the kernel's own files (`unkernel.wasm` and its saved assemblies), and runs them as they are:
   one CPU and two, each engine, precompiled or not. What it cannot do is compile a kernel that has no saved
   assembly.
-- **The kernel's code calls the engine's.** The saved assemblies are compiled with the imports of `kw_emu` bound
-  to a type of the engine's, `Rulidot.GuestCpu.KwEmu`, whose static methods are the contract's functions by
-  name: where an import is a delegate that the host fills in, these are calls of those methods, and once the two
-  assemblies are one the calls stay inside it (`kw_emu_run` is `call KwEmu.kw_run`, and the file has no reference
-  to another assembly of the engine's). That is a thing of the compiler's, for any module
-  (`WasmCompilerOptions.StaticImports`: an import module by a type's static methods; the saved assembly says
-  which, loads only when it holds the type, and is instantiated with nothing bound for that module), and of
-  `--save-assembly` with `--cpu-in-assembly`, which `eng/update-kernel` gives. An assembly saved so and not put
-  together yet does not load, and the kernel is compiled instead.
-- **A CPU's engine is its kernel's.** The UP kernel's state is static fields of its assembly, and so is the
-  engine's in it: `KwEmu`'s calls go to the one seat of that load. The SMP kernel's code is one for all of a
-  machine's CPUs, each instance's state an object (docs/architecture.md, Several CPUs), and so each instance has
-  an object of the engine's too (`KwEmu.Part`, with a seat of its own): the kernel's code calls the imports as
-  that object's methods (`kw_emu_run` is `call instance KwEmu.Part::kw_run` on a field of the state), the
-  instantiation gets the object from `KwEmu.Open()`, and the host tells it where the kernel's memory is, as it
-  tells an engine that is beside the application.
+- **The kernel's code calls the engine directly.** The saved UP and SMP kernels bind
+  `rulidot_cpu` to `KernelCpu` using `WasmCompilerOptions.StaticImports`. Each kernel instance
+  calls `KernelCpu.Open()` for its own `Seat`. The kernel then calls methods on that instance,
+  such as `Seat.Run`. [The linker](kernel-modules.md) merges the two assemblies.
   What the CPUs of a machine share (new code announced to all, the lock of what no instruction of the host's
   makes atomic) is made of the runtime's own types, since one load's types are not another's, and the engines
   find it themselves: the first engine of a machine keeps it for the process under the address of the kernel's
   memory, which all of a machine's instances have and no other machine's, and the others take it from there.
   Each CPU counts and reports for itself: the host adds the counters up, and `-v` has the lines of the CPUs
   after the first as `cpu 1:`, `cpu 2:`.
-- **The engine uses the memory of the kernel it is in.** The kernel's compiled code has where its memory is in
-  its assembly's state (`Wasm.State`: `Mem`, `MemSize`), and in that assembly the engine takes it from there at
-  the kernel's first call (`KernelCpu.Seat.Memory`), as upstream's emulator uses the memory of the module it is
-  in. The host tells it nothing. Only the engine beside a kernel compiled at start-up, which is another
-  assembly's, is told by the host (`Attach`).
-- **The host speaks with it through the kernel.** A kernel's host knows the kernel by its imports and exports,
-  as upstream's does, and the engine is a part of the kernel: so what the two have to say goes by exports of
-  the kernel, which `kernel/cpu/kw_emu.c` has beside the contract's functions, as text in a page of the kernel's
-  memory (`kw_emu_words`). `kw_emu_option`: "name=value", something the machine was asked for ("engine" from
-  `--cpu-engine`; "instances", how many instances of the kernel there may come to be; "hypervisor" and
-  "hypervisor_mode" from `--hypervisor` and `--hypervisor-mode`), before the kernel runs;
-  a value that is none of the name's is refused with why. `kw_emu_text(kind, index)`: a line of a kind, what
-  the engine is, what the log should say when it starts, what it did, what it counts ("name=number").
-  `kw_emu_close`: the instance runs no more, and the engine lets go of its code. Each is in the kernel a call of
-  an import of `kw_emu` (`kw_option`, `kw_text`, `kw_close`), which the engine answers like the contract's. The
-  engine is made at the first thing asked of it, by nobody outside the kernel, of what it was told until then.
+- **Memory and control.** The host calls `Attach` with the memory and its size before the
+  first CPU operation. The module exports `rulidot_cpu_words` for the message page,
+  `rulidot_cpu_option` for settings, `rulidot_cpu_text` for descriptions and counters,
+  and `rulidot_cpu_close` for shutdown. The engine is created on first use.
 - **What the host knows of it.** No name of the engine's is in the host. It has a notion of a part of a kernel
   that the kernel's side brings and that answers one of the kernel's import modules (`KernelPart`), and finds
   one by what the kernel's files say: a saved assembly names the type its imports of a module are calls of, and
@@ -2900,7 +2869,7 @@ C. Whether that costs anything was the first thing to measure, on the workloads 
 
 **What that says of each.**
 
-- *The network's checksums* are not computed: kwnet tells Linux that its device computes them
+- *The network's checksums* are not computed: rulidot-net tells Linux that its device computes them
   (`NETIF_F_HW_CSUM`, with segmentation, and received packets come marked as checked), and the host's network is
   C# that has no wire to protect. What is left is the IPv4 header's (`ip_fast_csum`, 0.37%).
 - *Ciphers.* The kernel is configured with next to none (no IPsec, no WireGuard, no dm-crypt, no fscrypt, no kTLS);

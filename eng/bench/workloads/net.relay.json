@@ -1,0 +1,10 @@
+{
+  "id": "net.relay", "set": "network", "title": "Kernel TCP relay over vsock to guest loopback", "tier": "standard",
+  "kind": "host", "handler": "network", "implementations": ["rulidot"], "engines": ["jit"],
+  "threshold": 0.10,
+  "metrics": {
+    "echo": { "label": "8 MiB echo, payload counted once", "unit": "MiB/s" },
+    "echo.cpu": { "label": "Echo process CPU time" },
+    "echo.alloc": { "label": "Echo managed allocations", "unit": "MiB" }
+  }
+}

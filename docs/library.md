@@ -6,7 +6,7 @@ Install the `Rulidot` NuGet package:
 dotnet add package Rulidot
 ```
 
-`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies, and `Rulidot.Kernel.Cpu.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
+`Rulidot` depends on `Rulidot.Kernel`, which automatically places the Linux kernel (`kernel/unkernel.wasm`, saved CIL assemblies, `Rulidot.Kernel.Cpu.dll` and `Rulidot.Kernel.Modules.dll`) beside your application on build and publish so `LinuxMachine.FindKernel()` locates it automatically.
 
 ## Quick Example
 
@@ -118,6 +118,13 @@ Configure `LinuxMachineOptions.ManagedDevices` (or call `machine.ManagedDevices.
 
 ### Graphics Card (`virtio-gpu`)
 Set `Gpu = new VirtioGpuOptions { Virgl = VirglMode.Preferred }` to expose a `virtio-gpu` display (`/dev/dri/card0`, `renderD128`) with optional 3D acceleration via `virglrenderer` on Windows. Read display frames, GPU resources, and counters through `machine.Gpu`.
+
+### Virtual keyboard, mouse and tablet
+
+Set `EnableInput = true` and use `machine.Input` to send Linux key codes, relative motion,
+absolute coordinates, buttons and wheel steps to guest evdev readers. Wait for the relevant
+`KeyboardOpen`, `MouseOpen` or `TabletOpen` flag. Call `ReleaseAll()` on focus loss. Input is
+disabled by default. See [the evdev example](kernel-modules.md#use-virtual-input).
 
 ### Sound Card (`kwsnd`)
 Set `Sound = new SoundOptions { Output = ..., Input = ... }` to give the guest a sound card (ALSA `hw:0,0` and OSS `/dev/dsp`): its playback goes to an `ISoundSink` and, with `Input`, its capture comes from an `ISoundSource`, both called on the kernel's thread with spans over guest memory.

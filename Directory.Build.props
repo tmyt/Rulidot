@@ -14,6 +14,14 @@
     <Copyright>Mayuki Sawatari</Copyright>
   </PropertyGroup>
 
+  <!-- Module kernels include all built-in providers. The CLI can omit their standalone assemblies
+       and the stock kernel package. Keep cpu-only for older build scripts. -->
+  <PropertyGroup Condition="'$(RulidotKernelModules)' == 'true' or '$(RulidotKernelModules)' == 'standard' or '$(RulidotKernelModules)' == 'cpu-only'">
+    <_RulidotModuleDirectory>kernel-modules</_RulidotModuleDirectory>
+    <_RulidotModuleDirectory Condition="'$(RulidotKernelModules)' != 'true'">kernel-modules/$(RulidotKernelModules)</_RulidotModuleDirectory>
+    <RulidotKernelCpuBeside>false</RulidotKernelCpuBeside>
+  </PropertyGroup>
+
   <!--
     NuGet packages. Nothing is packed unless its project says so (IsPackable): the libraries (Rulidot.Runtime,
     Rulidot.Host, Rulidot, Rulidot.Containers, Rulidot.Containers.DockerApi), the kernel (src/Rulidot.Kernel) and the

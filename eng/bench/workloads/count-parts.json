@@ -1,0 +1,7 @@
+{
+  // kb's host instructions for each guest instruction by part, with the software TLB and at a fixed offset, by
+  // eng/a64x of the subject's checkout (eng/a64x/bench/count.sh; Linux): exactly the same in every run
+  "id": "count-parts", "set": "engine", "title": "Host instructions a guest instruction, kb by part (eng/a64x)", "tier": "check",
+  "kind": "host", "handler": "count-parts", "implementations": ["rulidot"], "engines": ["jit"], "hosts": ["linux"],
+  "rounds": 1, "requires": ["tools"], "timeout": 900, "threshold": 0.002
+}

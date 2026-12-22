@@ -35,6 +35,42 @@ internal static class ImageCommands
         return command;
     }
 
+    /// <summary><c>rulic load</c>: the images of an archive (docker save's, or an OCI image layout in a tar), from a file or stdin.</summary>
+    public static Command Load(string name = "load")
+    {
+        var input = new Option<string?>("--input", "-i") { Description = "Read from a tar archive file, plain or compressed with gzip or zstd (default: stdin)" };
+        var quiet = new Option<bool>("--quiet", "-q") { Description = "Print only what was loaded" };
+        var platform = new Option<string?>("--platform") { Description = "Only linux/arm64 runs (the guest is aarch64)" };
+        var command = new Command(name, "Load images from a tar archive (docker save's, or an OCI image layout)") { input, quiet, platform };
+        command.SetAction((parse, cancellationToken) => Cli.RunAsync(async engine =>
+        {
+            CheckPlatform(parse.GetValue(platform));
+            Stream archive;
+            if (parse.GetValue(input) is { Length: > 0 } path) archive = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
+            else if (!Console.IsInputRedirected) throw new FormatException("requested load from stdin, but stdin is empty (give an archive with -i, or on stdin)");
+            else archive = Console.OpenStandardInput();
+            await using (archive)
+            {
+                bool isQuiet = parse.GetValue(quiet);
+                // (what was loaded on stdout, as docker load prints it; the layers on stderr unless quiet)
+                var progress = new LineProgress(line =>
+                {
+                    if (line.StartsWith("Loaded image", StringComparison.Ordinal)) Console.WriteLine(line);
+                    else if (!isQuiet) Console.Error.WriteLine(line);
+                });
+                await engine.Images.LoadAsync(archive, progress, cancellationToken);
+            }
+            return 0;
+        }, cancellationToken));
+        return command;
+    }
+
+    /// <summary>Lines reported at once, in order (<see cref="Progress{T}"/> would post them to the thread pool).</summary>
+    private sealed class LineProgress(Action<string> write) : IProgress<string>
+    {
+        public void Report(string value) => write(value);
+    }
+
     internal static void CheckPlatform(string? platform)
     {
         if (platform is not null && !ImagePlatform.IsSupported(platform))

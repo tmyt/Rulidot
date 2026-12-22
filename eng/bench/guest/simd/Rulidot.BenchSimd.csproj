@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The dotnet.simd workload's program (docs/benchmarks.md, Workloads): vector loops of the runtime's JIT and
+    the library's vectorized and cryptographic code (OpenSSL), in the guest. linux-arm64, self-contained, so that it
+    runs in an image without .NET (mcr.microsoft.com/dotnet/runtime-deps); the runner's `prepare guest-apps`
+    publishes it into artifacts/bench/inputs/guest-apps.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>linux-arm64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

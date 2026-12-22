@@ -1,0 +1,90 @@
+# Runs the benchmark suite's check (eng/bench; docs/benchmarks.md) on each platform's hosted runner: the commit against
+# another (default its parent), the check tier. A shared runner's times move by tens of percent from run to run, so the
+# job fails only on what it can tell (--fail-on exact): an exact value (host instructions for each guest instruction)
+# that changed, or a step that printed something else. The times are in the job's summary and in the results kept as
+# an artifact, for information. Run by hand (Actions → Benchmarks → Run workflow).
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "The commit to compare with (a branch, tag or SHA; default: the parent of the commit run)"
+        required: false
+        type: string
+        default: ""
+      tier:
+        description: "Workloads: check (minutes) or standard (an hour and more)"
+        required: true
+        type: choice
+        options: [check, standard]
+        default: check
+      rounds:
+        description: "Rounds of every workload"
+        required: true
+        type: string
+        default: "3"
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+
+jobs:
+  check:
+    name: check (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rid: linux-x64, os: ubuntu-24.04 }
+          - { rid: linux-arm64, os: ubuntu-24.04-arm }
+          - { rid: osx-arm64, os: macos-15 }
+          - { rid: win-x64, os: windows-2025 }
+          - { rid: win-arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      # The guest's tools (eng/bench/guest/tools/build.sh): a cross compiler on Linux; elsewhere they are built in an
+      # Alpine container on Rulidot itself
+      - name: Install the aarch64 cross compiler
+        if: ${{ runner.os == 'Linux' }}
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Check
+        env:
+          BASE: ${{ inputs.base }}
+          TIER: ${{ inputs.tier }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          base="${BASE:-HEAD~1}"
+          dotnet run --project eng/bench -c Release -- check --base "$base" --tier "$TIER" --rounds "$ROUNDS" --fail-on exact
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: bench-${{ matrix.rid }}
+          path: artifacts/bench/results
+          if-no-files-found: ignore
+          retention-days: 30

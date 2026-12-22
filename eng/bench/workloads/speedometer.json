@@ -1,0 +1,9 @@
+{
+  // Speedometer, one iteration, in Debian's Chromium on the data disk of eng/browser-bench/install.sh (SPEEDOMETER: the tree)
+  "id": "speedometer", "set": "browser", "title": "Speedometer (one iteration)", "tier": "full",
+  "kind": "base", "distro": "debian", "memory": 2048, "implementations": ["rulidot"],
+  "mounts": { "/sp": "env:SPEEDOMETER", "/bench": "repo:eng/browser-bench", "/g": "repo:eng/bench/guest" },
+  "options": { "data": "repo:artifacts/browser-bench/data.img", "user": "root" },
+  "command": ["sh", "/g/speedometer.sh"], "requires": ["speedometer"], "timeout": 4800, "rounds": 3,
+  "metrics": { "score": { "label": "Score" }, "total": { "label": "The run" } }
+}

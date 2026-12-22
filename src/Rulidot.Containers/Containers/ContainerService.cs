@@ -27,7 +27,6 @@ public sealed class ContainerNotFoundException(string nameOrId) : Exception($"no
 /// </summary>
 public sealed partial class ContainerService
 {
-    private const string DefaultPath = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
     private static readonly long ProcessStart = Process.GetCurrentProcess().StartTime.ToUniversalTime().Ticks;
 
     private readonly string _store;
@@ -44,9 +43,11 @@ public sealed partial class ContainerService
     private volatile bool _shuttingDown;
     private readonly HelperPool? _helperPool;
     private readonly SandboxTemplates? _templates;
+    private readonly StoreTrash _trash;
 
-    internal ContainerService(string storeDirectory, ImageService images, VolumeService volumes, NetworkService networks, ContainerEngineOptions options)
+    internal ContainerService(string storeDirectory, ImageService images, VolumeService volumes, NetworkService networks, ContainerEngineOptions options, StoreTrash trash)
     {
+        _trash = trash;
         _volumes = volumes;
         _networks = networks;
         networks.IsRunning = id => TryInspect(id, [])?.Status == ContainerStatus.Running;
@@ -127,28 +128,7 @@ public sealed partial class ContainerService
         if (healthCheck is { Test: null or [] }) healthCheck = null;
         var (networkMode, joins) = PlanNetworks(spec);
 
-        List<string> entrypoint, cmd;
-        if (spec.Entrypoint is not null)
-        {
-            entrypoint = [.. spec.Entrypoint];
-            cmd = [.. spec.Command ?? []];
-        }
-        else
-        {
-            entrypoint = [.. config.Entrypoint ?? []];
-            cmd = spec.Command is { Count: > 0 } command ? [.. command] : [.. config.Cmd ?? []];
-        }
-        if (entrypoint.Count + cmd.Count == 0) throw new ContainerException("no command specified");
-
-        var env = new List<string>(config.Env ?? []);
-        foreach (var (key, value) in spec.Environment)
-        {
-            if (key.Length == 0 || key.Contains('=')) throw new FormatException($"invalid environment variable name \"{key}\"");
-            int existing = env.FindIndex(e => e.StartsWith(key + "=", StringComparison.Ordinal) || e == key);
-            if (existing >= 0) env[existing] = $"{key}={value}";
-            else env.Add($"{key}={value}");
-        }
-        if (!env.Any(e => e.StartsWith("PATH=", StringComparison.Ordinal))) env.Insert(0, DefaultPath);
+        var resolved = ContainerConfigs.Resolve(spec, config);
 
         string id = Convert.ToHexStringLower(HostRandom.GetBytes(32));
         var labels = new Dictionary<string, string>(config.Labels ?? new Dictionary<string, string>());
@@ -171,15 +151,15 @@ public sealed partial class ContainerService
             ImageId = image.Id,
             Config = new ContainerConfigRecord
             {
-                Entrypoint = entrypoint,
-                Cmd = cmd,
-                Env = env,
-                WorkingDir = spec.WorkingDirectory is { Length: > 0 } w ? w : config.WorkingDir is { Length: > 0 } iw ? iw : "/",
-                User = spec.User ?? config.User ?? "",
+                Entrypoint = resolved.Entrypoint,
+                Cmd = resolved.Cmd,
+                Env = resolved.Env,
+                WorkingDir = resolved.WorkingDir,
+                User = resolved.User,
                 Hostname = spec.Hostname ?? id[..12],
                 Labels = labels,
                 ExposedPorts = exposed,
-                StopSignal = spec.StopSignal ?? config.StopSignal ?? "SIGTERM",
+                StopSignal = resolved.StopSignal,
                 StopTimeoutSeconds = (int)(spec.StopTimeout ?? TimeSpan.FromSeconds(10)).TotalSeconds,
                 OpenStdin = spec.OpenStdin,
                 Tty = spec.Tty,
@@ -365,7 +345,8 @@ public sealed partial class ContainerService
             return 0;
         });
         await _networks.RemoveContainerAsync(id);
-        for (int attempt = 0; ; attempt++)
+        // Out of the containers at once, its disk deleted after (StoreTrash); deleted in place where it cannot be moved
+        for (int attempt = 0; !_trash.TryMove(ContainerDirectory(id)); attempt++)
         {
             try
             {
@@ -382,6 +363,7 @@ public sealed partial class ContainerService
             try { _volumes.Delete(volume); }
             catch (Exception e) when (e is VolumeInUseException or IOException) { }
         }
+        _trash.Empty();
     }
 
     // ---- State ----
@@ -966,6 +948,15 @@ public sealed partial class ContainerService
         {
             _backoff.TryRemove(id, out _);
         }
+        // An AutoRemove container goes now, its record with it: nobody is left to read the exit it would record (its
+        // waiters get it from this run). It is removed while it is still here, running to whoever looks, so it is seen
+        // running, then gone. One that cannot be removed is recorded as exited, as any other is; a forced removal may
+        // have deleted it meanwhile
+        if (restart is null && await RemoveAtEndAsync(id))
+        {
+            _running.TryRemove(id, out _);
+            return exit;
+        }
         try
         {
             await RecordFile(id).UpdateAsync(r =>
@@ -994,14 +985,27 @@ public sealed partial class ContainerService
             restart = null;
         }
         _running.TryRemove(id, out _);
-        if (restart is not null)
-        {
-            _ = RestartLaterAsync(id, restart, delay);
-            return exit;
-        }
-        // A forced removal may have deleted it meanwhile
-        if (TryInspect(id) is { AutoRemove: true } finished) await DeleteAsync(id, finished.Name, removeVolumes: true);
+        if (restart is not null) _ = RestartLaterAsync(id, restart, delay);
         return exit;
+    }
+
+    /// <summary>At the end of a run: removes an AutoRemove container (true), or says it stays (false: not AutoRemove, or it could not be removed).</summary>
+    private async Task<bool> RemoveAtEndAsync(string id)
+    {
+        ContainerRecord record;
+        try { record = RecordFile(id).Read(); }
+        catch (System.Text.Json.JsonException) { return false; }
+        if (record is not { Id.Length: > 0, Host.AutoRemove: true }) return false;
+        try
+        {
+            await DeleteAsync(id, record.Name, removeVolumes: true);
+            return true;
+        }
+        catch (Exception)
+        {
+            // Gone all the same once its record is (what is left of its directory, nothing lists)
+            return !File.Exists(RecordPath(id));
+        }
     }
 
     /// <summary>Docker's restart policies: whether a container whose main process ended starts again.</summary>

@@ -1,0 +1,8 @@
+{
+  // The working tree on each of Rulidot's engines (the app's own executable): run --subjects eng/bench/subjects/engines.json
+  "subjects": [
+    { "id": "jit", "label": "JIT", "mode": "JIT", "build": "worktree", "engine": "jit" },
+    { "id": "il", "label": "IL", "mode": "IL", "build": "worktree", "engine": "il" },
+    { "id": "interpreter", "label": "interpreter", "mode": "interpreter", "build": "worktree", "engine": "interpreter" }
+  ]
+}

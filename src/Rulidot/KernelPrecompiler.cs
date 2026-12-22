@@ -106,6 +106,7 @@ public static class KernelPrecompiler
     // (by the kernel's compilation ID, which is all of the kernel that names its image)
     internal static string GetImagePath(string compilationId, KernelPrecompilerOptions? options)
     {
+        string? saved = FromSaved(compilationId, options);
         var key = new StringBuilder()
             .Append("format=").Append(Format).Append('\n')
             .Append("compilation=").Append(compilationId).Append('\n')
@@ -115,8 +116,9 @@ public static class KernelPrecompiler
             .Append("rid=").Append(RuntimeIdentifier).Append('\n')
             .Append("codegen=").AppendJoin(' ', s_codegenOptions).Append('\n')
             .Append("memory=").Append(Guarded(options) ? "guarded" : "checked").Append('\n')
-            // (made of the saved assembly that holds the kernel's CPU for guest code, and of which sources' CPU: FromSaved)
-            .Append("cpu=").Append(FromSaved(compilationId, options) is { } saved ? KernelAssembly.CpuSources(saved) : null).Append('\n');
+            // The saved assembly can change independently of Linux when a built-in module changes.
+            .Append("cpu=").Append(saved is null ? null : KernelAssembly.CpuSources(saved)).Append('\n')
+            .Append("modules=").Append(saved is null ? null : KernelAssembly.ModuleSources(saved)).Append('\n');
         string id = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key.ToString())))[..32];
         return Path.Combine(CacheRoot(options), "kernels", $"kernel-{id}.dll");
     }

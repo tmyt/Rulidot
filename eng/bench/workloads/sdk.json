@@ -1,0 +1,9 @@
+{
+  // The .NET SDK (eng/a64x/bench/sdk-bench.sh): csc three times, a program, new, restore (NuGet over the network),
+  // build, build --no-incremental, the app
+  "id": "sdk", "set": "runtimes", "title": ".NET SDK 10 (mcr.microsoft.com/dotnet/sdk:10.0)", "tier": "standard",
+  "image": "sdk", "memory": 2048, "mounts": { "/a64x": "repo:eng/a64x/bench" },
+  "command": ["sh", "/a64x/sdk-bench.sh", "/usr/share/dotnet", "/tmp/w"], "timeout": 2400,
+  "metrics": { "build": { "label": "dotnet build" }, "total": { "label": "The whole script" } },
+  "hidden": ["true"]
+}

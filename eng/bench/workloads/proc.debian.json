@@ -1,0 +1,7 @@
+{
+  // Loops of process starts of Debian's dynamically linked programs from bash (eng/a64x/bench/os/deb-loops.sh)
+  "id": "proc.debian", "set": "os", "title": "Process starts (Debian, dynamically linked)", "tier": "standard",
+  "image": "debian", "mounts": { "/bench": "repo:eng/bench/guest", "/a64x": "repo:eng/a64x/bench" },
+  "command": ["sh", "/bench/proc.sh", "debian"], "timeout": 1800,
+  "hidden": ["first.*"]
+}

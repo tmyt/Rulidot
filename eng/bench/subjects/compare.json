@@ -1,0 +1,19 @@
+{
+  // The nine configurations of docs/perf (The nine configurations), for `compare` and `publish`: their ids are those
+  // of docs/perf/benchmark.json's configs. go-linux and cs-linux are built outside the suite, as docs/perf says, and
+  // named by environment variables: GOLINUX (golinux's executable), CSLINUX (cs-linux's Native AOT CLI, for none and
+  // block), CSLINUX_JIT (its JIT build, for region: under Native AOT region falls back to the interpreter); GOLINUX_DIR
+  // and CSLINUX_DIR, their checkouts with the in-process start-up programs (docs/perf/startup). A subject whose
+  // executable is not there is left out with a warning ("optional").
+  "subjects": [
+    { "id": "rulidot_interp", "label": "Rulidot interpreter", "mode": "interpreter", "build": "worktree", "executable": "single-file", "engine": "interpreter" },
+    { "id": "rulidotaot_interp", "label": "Rulidot interpreter, Native AOT", "mode": "interpreter", "build": "worktree", "executable": "aot", "engine": "interpreter", "precompile": false },
+    { "id": "golinux_interp", "label": "go-linux interpreter", "mode": "interpreter", "implementation": "go-linux", "build": "${GOLINUX}", "engine": "interpreter", "checkout": "${GOLINUX_DIR}", "optional": true },
+    { "id": "cslinux_interp", "label": "cs-linux interpreter", "mode": "interpreter", "implementation": "cs-linux", "build": "${CSLINUX}", "engine": "none", "checkout": "${CSLINUX_DIR}", "optional": true },
+    { "id": "rulidot_il", "label": "Rulidot IL", "mode": "IL", "build": "worktree", "executable": "single-file", "engine": "il" },
+    { "id": "rulidot_jit", "label": "Rulidot JIT", "mode": "JIT", "build": "worktree", "executable": "single-file", "engine": "jit" },
+    { "id": "rulidotaot_jit", "label": "Rulidot JIT, Native AOT", "mode": "JIT", "build": "worktree", "executable": "aot", "engine": "jit", "precompile": false },
+    { "id": "cslinux_region", "label": "cs-linux JIT region", "mode": "JIT region", "implementation": "cs-linux", "build": "${CSLINUX_JIT}", "engine": "region", "checkout": "${CSLINUX_DIR}", "optional": true },
+    { "id": "cslinux_block", "label": "cs-linux JIT block", "mode": "JIT block", "implementation": "cs-linux", "build": "${CSLINUX}", "engine": "block", "checkout": "${CSLINUX_DIR}", "optional": true }
+  ]
+}

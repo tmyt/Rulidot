@@ -1,0 +1,8 @@
+{
+  // An idle container: what the host's processes hold for it
+  "id": "memory.idle", "set": "memory", "title": "Memory: an idle container", "tier": "standard",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/memory.sh", "idle"], "requires": ["tools"], "timeout": 300,
+  "metrics": { "mem.peak": { "label": "Peak memory of the process tree" }, "mem.last": { "label": "Memory at the end" } },
+  "hidden": ["done"]
+}

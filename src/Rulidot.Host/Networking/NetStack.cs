@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Rulidot.Host;
 
@@ -56,7 +58,7 @@ public sealed class NetStack : INetworkDevice
     private readonly int? _mtu;
     private readonly byte[] _mac;
     internal readonly byte[] GatewayMac = [0x52, 0x55, 0x0A, 0x00, 0x02, 0x02];
-    private byte[] _guestMac;
+    private readonly byte[] _guestMac;
     internal const uint Net = 0x0A000200, Mask = 0xFFFFFF00, Gateway = 0x0A000202, DnsServer = 0x0A000203, Guest = 0x0A00020F;
     internal readonly Dictionary<(int GPort, uint Ip, int Port), TcpConnection> Tcp = [];
     // UDP flows in least recently used order
@@ -78,7 +80,7 @@ public sealed class NetStack : INetworkDevice
         _hostLoopback = options.HostLoopback;
         _mtu = options.Mtu;
         _mac = ParseMac(options.MacAddress ?? "52:54:00:12:34:56");
-        _guestMac = _mac;
+        _guestMac = _mac.ToArray();
     }
 
     public ReadOnlySpan<byte> MacAddress => _mac;
@@ -93,7 +95,12 @@ public sealed class NetStack : INetworkDevice
         lock (Gate) _output = deliver;
     }
 
-    public void Send(ReadOnlySpan<byte> frame)
+    public void Send(ReadOnlySpan<byte> frame) => SendCore(frame, null);
+
+    // The vector import has already copied the guest's fragments into an owned frame.
+    internal void SendOwned(byte[] frame) => SendCore(frame, frame);
+
+    private void SendCore(ReadOnlySpan<byte> frame, byte[]? owned)
     {
         lock (Gate)
         {
@@ -101,7 +108,7 @@ public sealed class NetStack : INetworkDevice
             _framesIn++;
             try
             {
-                Input(frame.ToArray());
+                Input(owned ?? frame.ToArray());
             }
             catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException)
             {
@@ -212,6 +219,22 @@ public sealed class NetStack : INetworkDevice
 
     private static uint Sum16(ReadOnlySpan<byte> b, uint s = 0)
     {
+        // Sum full vectors in native byte order. Swapping the folded sum once
+        // gives the network-order sum (end-around carry). An IPv4 datagram
+        // has at most 32768 words, so neither lanes nor the total can overflow.
+        if (Vector.IsHardwareAccelerated && b.Length >= 2 * Vector<byte>.Count)
+        {
+            var blocks = MemoryMarshal.Cast<byte, Vector<ushort>>(b);
+            var sum = Vector<uint>.Zero;
+            foreach (var block in blocks)
+            {
+                Vector.Widen(block, out var lo, out var hi);
+                sum += lo + hi;
+            }
+            ushort folded = (ushort)~Fold(Vector.Sum(sum));
+            s += BitConverter.IsLittleEndian ? BinaryPrimitives.ReverseEndianness(folded) : folded;
+            b = b[(blocks.Length * Vector<byte>.Count)..];
+        }
         int i = 0;
         for (; i + 1 < b.Length; i += 2) s += (uint)(b[i] << 8 | b[i + 1]);
         if (i < b.Length) s += (uint)(b[i] << 8);
@@ -246,7 +269,7 @@ public sealed class NetStack : INetworkDevice
         uint tip = BinaryPrimitives.ReadUInt32BigEndian(f.AsSpan(38));
         uint sip = BinaryPrimitives.ReadUInt32BigEndian(f.AsSpan(28));
         if (tip == sip || tip == Guest || (tip & Mask) != Net) return;
-        _guestMac = f.AsSpan(22, 6).ToArray();
+        f.AsSpan(22, 6).CopyTo(_guestMac);
         var r = new byte[42];
         _guestMac.CopyTo(r, 0);
         GatewayMac.CopyTo(r, 6);
@@ -274,7 +297,7 @@ public sealed class NetStack : INetworkDevice
         int end = Math.Min(f.Length, total != 0 ? 14 + total : f.Length);
         if (end < l4) return;
         if ((BinaryPrimitives.ReadUInt16BigEndian(f.AsSpan(20)) & 0x3FFF) != 0) return; // fragments: unsupported
-        _guestMac = f.AsSpan(6, 6).ToArray();
+        f.AsSpan(6, 6).CopyTo(_guestMac);
         switch (proto)
         {
             case ProtoTcp: TcpInput(f, dst, l4, end); break;
@@ -318,10 +341,11 @@ public sealed class NetStack : INetworkDevice
     }
 
     /// <summary>A TCP segment from <paramref name="ip"/>:<paramref name="port"/> to the guest's <paramref name="gport"/>.</summary>
-    internal void SendTcp(uint ip, int port, int gport, uint rcvNxt, int flags, uint seq, ReadOnlySpan<byte> payload, ReadOnlySpan<byte> options, int window)
+    internal void SendTcp(uint ip, int port, int gport, uint rcvNxt, int flags, uint seq,
+        ReadOnlySpan<byte> options, int window, ByteQueue? queue = null, int offset = 0, int length = 0)
     {
         int hl = 20 + options.Length;
-        var f = IpFrame(ip, Guest, ProtoTcp, hl + payload.Length);
+        var f = IpFrame(ip, Guest, ProtoTcp, hl + length);
         BinaryPrimitives.WriteUInt16BigEndian(f.AsSpan(34), (ushort)port);
         BinaryPrimitives.WriteUInt16BigEndian(f.AsSpan(36), (ushort)gport);
         BinaryPrimitives.WriteUInt32BigEndian(f.AsSpan(38), seq);
@@ -330,7 +354,7 @@ public sealed class NetStack : INetworkDevice
         f[47] = (byte)flags;
         BinaryPrimitives.WriteUInt16BigEndian(f.AsSpan(48), (ushort)window);
         options.CopyTo(f.AsSpan(54));
-        payload.CopyTo(f.AsSpan(34 + hl));
+        if (length != 0) queue!.CopyTo(f.AsSpan(34 + hl), offset);
         BinaryPrimitives.WriteUInt16BigEndian(f.AsSpan(50), L4Checksum(f.AsSpan(34), ip, Guest, ProtoTcp));
         Emit(f);
     }
@@ -536,9 +560,8 @@ public sealed class NetStack : INetworkDevice
         p[28..44].CopyTo(r.AsSpan(28));  // chaddr
         BinaryPrimitives.WriteUInt32BigEndian(r.AsSpan(236), 0x63825363);
         opts.CopyTo(r, 240);
-        var chaddr = p[28..34].ToArray();
         SendUdp(Gateway, 67, 0xFFFFFFFF, 68, r, [255, 255, 255, 255, 255, 255]);
-        if (reply == 5) _guestMac = chaddr;
+        if (reply == 5) p[28..34].CopyTo(_guestMac);
     }
 
     private static byte[] Bytes4(uint n) => [(byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n];
@@ -626,7 +649,7 @@ public sealed class NetStack : INetworkDevice
         {
             if (c is not null && c.Irs == seg.Seq)
             {
-                c.Input(seg, payload.Span);
+                c.Input(seg, payload);
                 return;
             }
             c?.Close();
@@ -648,15 +671,15 @@ public sealed class NetStack : INetworkDevice
         }
         if (c is not null)
         {
-            c.Input(seg, payload.Span);
+            c.Input(seg, payload);
             return;
         }
         if ((seg.Flags & Rst) != 0) return;
         // No such connection: reset
         if ((seg.Flags & Ack) != 0)
-            SendTcp(dst, seg.DestinationPort, seg.SourcePort, 0, Rst, seg.AckNumber, [], [], 0);
+            SendTcp(dst, seg.DestinationPort, seg.SourcePort, 0, Rst, seg.AckNumber, [], 0);
         else
-            SendTcp(dst, seg.DestinationPort, seg.SourcePort, seg.Seq + (uint)payload.Length + ((seg.Flags & Fin) != 0 ? 1u : 0u), Rst | Ack, 0, [], [], 0);
+            SendTcp(dst, seg.DestinationPort, seg.SourcePort, seg.Seq + (uint)payload.Length + ((seg.Flags & Fin) != 0 ? 1u : 0u), Rst | Ack, 0, [], 0);
     }
 
     internal static uint RandomIss()

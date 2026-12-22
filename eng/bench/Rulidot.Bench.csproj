@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The benchmark suite's runner (docs/benchmarks.md): runs the workloads of workloads/*.json on the subjects of
+    subjects/*.json (builds of Rulidot, go-linux, cs-linux) in turns, on Windows, macOS and Linux, and writes the
+    results under artifacts/bench. Not part of the solution, as eng/cpu-bench is not: see README.md for its commands.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Rulidot.Bench</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The guest's .NET program is a project of its own (linux-arm64) -->
+    <Compile Remove="guest/**" />
+  </ItemGroup>
+</Project>

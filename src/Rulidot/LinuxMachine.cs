@@ -28,9 +28,12 @@ public enum LinuxMachineState
 
 public sealed record LinuxMachineOptions
 {
-    /// <summary>The kernel (unkernel.wasm or vmlinux32.wasm). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
+    /// <summary>The kernel (unkernel.wasm, vmlinux, or vmlinux32.wasm of at most 4 GiB of memory). When null, <see cref="LinuxMachine.FindKernel"/> looks for one.</summary>
     public string? KernelPath { get; init; }
-    /// <summary>Guest memory in MiB.</summary>
+    /// <summary>
+    /// Guest memory in MiB: up to 1 TiB with the bundled kernel, whose memory is a memory64 one, and 4 GiB with a
+    /// kernel lowered to a 32-bit memory (vmlinux32.wasm). The host's memory is taken as the guest touches it.
+    /// </summary>
     public int MemoryMiB { get; init; } = 256;
     /// <summary>The kernel command line. When null, the bundled one is used.</summary>
     public string? CommandLine { get; init; }
@@ -76,6 +79,11 @@ public sealed record LinuxMachineOptions
     /// written in place. The guest's Wayland relay passes its apps' buffers to the host through it. Off by default.
     /// </summary>
     public bool EnableShm { get; init; }
+    /// <summary>
+    /// Offer a virtual keyboard, relative mouse and absolute pointer as Linux evdev devices.
+    /// Send events through <see cref="LinuxMachine.Input"/>. Off by default.
+    /// </summary>
+    public bool EnableInput { get; init; }
     /// <summary>
     /// Offer a virtio-gpu device with this display (/dev/dri/card0 and renderD128 in the guest,
     /// <see cref="LinuxMachine.Gpu"/> on the host): KMS for the guest's programs on one scanout. The guest renders in
@@ -184,7 +192,7 @@ public sealed record LinuxMachineOptions
     /// Resume this snapshot (<see cref="LinuxMachine.SnapshotAsync"/>) instead of booting. It needs the same kernel, the
     /// same disks unchanged (<see cref="DistroImage"/>, <see cref="Disks"/> and <see cref="DataDiskPath"/> as they were;
     /// <see cref="KernelSnapshot.DistroDisk"/> names the distro image) and the same devices (<see cref="EnableVsock"/>,
-    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
+    /// <see cref="Network"/> with the same MAC, <see cref="EnableShm"/>, <see cref="EnableInput"/>, <see cref="FreePageReporting"/>, <see cref="Sound"/> with or
     /// without its <see cref="SoundOptions.Input"/>; no <see cref="Gpu"/>), and runs on the
     /// snapshot's CPUs: <see cref="Cpus"/>, <see cref="MemoryMiB"/>, <see cref="CommandLine"/>,
     /// <see cref="ExtraCommandLine"/> and <see cref="Initrd"/> do not apply. <see cref="LinuxMachine.StartAsync"/> fails
@@ -314,6 +322,7 @@ public sealed class LinuxMachine : IAsyncDisposable
             Disks = disks,
             EnableVsock = options.EnableVsock,
             EnableShm = options.EnableShm,
+            EnableInput = options.EnableInput,
             FreePageReporting = options.FreePageReporting,
             Gpu = options.Gpu,
             ManagedDevices = options.ManagedDevices,
@@ -719,6 +728,10 @@ public sealed class LinuxMachine : IAsyncDisposable
                     string key = named.Exists ? $"{named.FullName}|{named.Length}|{named.LastWriteTimeUtc.Ticks}|smp={smp}" : $"{file.FullName}|linked|smp={smp}";
                     if (s_parsed.FindIndex(p => p.Key == key) is var found and >= 0) return s_parsed[found].Kernel;
                     ParsedKernel kernel;
+                    // Linked and precompiled kernels have their own metadata notes.
+                    var reader = notes is null && options.UseKernelAssembly && file.Exists && Environment.ProcessorCount > 1
+                        ? KernelAssembly.ReadAhead(smp ? KernelAssembly.GetSmpPath(file.FullName) : KernelAssembly.GetPath(file.FullName))
+                        : null;
                     try
                     {
                         kernel = Parse(file, smp, key, notes, options);
@@ -728,6 +741,7 @@ public sealed class LinuxMachine : IAsyncDisposable
                         // (the file was replaced between its being found and its being read: the one that is there now)
                         continue;
                     }
+                    finally { reader?.Join(); }
                     if (s_parsed.Count == Kept) s_parsed.RemoveAt(0);
                     s_parsed.Add((key, kernel));
                     return kernel;
@@ -855,6 +869,9 @@ public sealed class LinuxMachine : IAsyncDisposable
 
     /// <summary>The host's end of kwshm, or null when it is disabled (<see cref="LinuxMachineOptions.EnableShm"/>).</summary>
     public ShmDevice? Shm => _host.Shm;
+
+    /// <summary>Virtual evdev devices, or null unless <see cref="LinuxMachineOptions.EnableInput"/> was set.</summary>
+    public VirtualInput? Input => _host.Input;
 
     /// <summary>
     /// What free page reporting gave back to the operating system so far, or null without it

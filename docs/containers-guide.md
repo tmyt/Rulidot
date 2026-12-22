@@ -132,6 +132,8 @@ alias rulic='dotnet run --project src/Rulidot.Containers.Cli -c Release --'
 # Images
 rulic pull redis:7-alpine
 rulic images
+rulic load -i image.tar                # docker save's archive, or an OCI layout (plain, gzip or zstd)
+docker save myapp:1 | rulic load       # from stdin; also docker load against rulic daemon
 
 # Run & interactive shells (Ctrl+P Ctrl+Q detaches; rulic attach re-attaches)
 rulic run --rm alpine sh -c 'cat /etc/os-release; id'
@@ -161,6 +163,51 @@ rulic run -d --name api --network app --network-alias backend nginx:alpine
 rulic run --rm --network app alpine wget -qO- http://backend/ | head -4
 rulic run --rm alpine wget -qO- http://host.docker.internal:8000/
 ```
+
+---
+
+## Bundles: an Image as One Executable (`rulic bundle`)
+
+`rulic bundle` writes Rulidot and an image into one executable. Running it is `rulic run --rm` of the image: its arguments go to the container, and its stdin/stdout, terminal and exit code are the container's. Nothing is installed or extracted.
+
+```bash
+rulic bundle busybox -o busybox.exe
+./busybox.exe ls -la                 # the arguments replace the image's CMD
+echo hi | ./busybox.exe wc -c
+
+rulic bundle nginx:alpine -p 8080:80 -o nginx.exe
+./nginx.exe                          # Ctrl+C stops it
+
+rulic bundle python:alpine --entrypoint python3 -v .:/work -w /work -o python.exe
+./python.exe script.py               # runs in the current directory
+```
+
+### Making one
+
+`rulic bundle IMAGE [OPTIONS] -o FILE [-- COMMAND...]` takes `rulic run`'s options (`-e`, `-p`, `-v`, `-w`, `--entrypoint`, `-m`, `--cpus`, ...) as the bundle's defaults, and:
+
+| Option | |
+|---|---|
+| `--name NAME` | Its name, for messages and its data directory (default: the file's) |
+| `--templates` | Resume its machine from a template in the cache: about 0.1 s faster, ~35 MB of cache |
+| `--runtime-options all\|env\|none` | What a run may change (default `all`) |
+| `--data-dir user\|exe\|PATH` | Where its volumes are kept (default `user`) |
+| `--stub FILE` | Another platform's `rulic` to make it for (Linux or Windows) |
+
+It needs the Native AOT `rulic` (a release binary, the .NET tool where it is Native AOT, or `dotnet publish -p:PublishAot=true src/Rulidot.Containers.Cli`). macOS bundles are not made yet.
+
+### Running one
+
+| | |
+|---|---|
+| Arguments | All go to the container, except a first `--rulidot`: `nginx.exe --rulidot -m 2g -p 9090:80 -- nginx -t` |
+| Environment | `RULIDOT_BUNDLE_OPTIONS="-m 2g -p 9090:80"` |
+| About it | `--rulidot --info`, `--help`, `--version`, `--licenses`, `--verify` |
+| Ports | `-p 8080:80` as in Docker; `-P` the image's ports on 127.0.0.1; `-p auto` whatever it listens on |
+| Data | Its own disk is thrown away at exit; named volumes stay in `~/.local/share/rulidot/bundles/NAME/` (`%LOCALAPPDATA%\Rulidot\bundles\NAME`) |
+| Host access | Host paths (`-v ..:/data`) and variables (`-e TOKEN`) the bundle uses are asked for first: `[y]es`, `[a]lways`, `[N]o`. Without a terminal: `--rulidot --allow-host-access` or `RULIDOT_BUNDLE_ALLOW_HOST_ACCESS=1` |
+
+Relative paths in `-v` are resolved where the bundle runs. See [Bundles: Research & Design](bundles.md) for the file format and the design.
 
 ---
 

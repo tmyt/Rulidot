@@ -1,0 +1,14 @@
+{
+  // PostgreSQL 17 and pgbench in one container: the start to its answer (initdb included), the initialization at
+  // scale 10, read-only and TPC-B-like transactions a second with four clients
+  "id": "postgres", "set": "databases", "title": "PostgreSQL 17 (pgbench in the container, 4 clients)", "tier": "standard",
+  "image": "postgres", "memory": 2048, "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/postgres.sh"], "requires": ["tools"], "timeout": 1800, "threshold": 0.10,
+  "metrics": {
+    "ready": { "label": "The start to its answer (initdb included)" },
+    "init": { "label": "pgbench -i -s 10" },
+    "select": { "label": "Read-only transactions (-S)" },
+    "tpcb": { "label": "TPC-B-like transactions" },
+    "mem.peak": { "label": "Peak memory of the process tree" }
+  }
+}

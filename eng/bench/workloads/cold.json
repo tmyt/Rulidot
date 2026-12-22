@@ -1,0 +1,6 @@
+{
+  // eng/a64x/bench/gen-cold.py: 40,000 different small functions, sixteen passes (code made for the first time, then hot)
+  "id": "cold", "set": "cpu", "title": "Much code (cold, 40,000 functions)", "tier": "standard",
+  "image": "alpine", "mounts": { "/bench": "repo:eng/bench/guest", "/in/tools": "input:tools" },
+  "command": ["sh", "/bench/cold.sh"], "requires": ["tools"], "timeout": 1800
+}

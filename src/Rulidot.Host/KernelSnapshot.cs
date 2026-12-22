@@ -32,6 +32,9 @@ public sealed class KernelSnapshot
     /// <summary>The CPUs the machine had. A restore needs as many: each task is held on its CPU.</summary>
     public int Cpus { get; init; } = 1;
 
+    /// <summary>Whether the kernel's memory was a memory64 one (the kernel as it is built, not lowered to a 32-bit memory). A restore needs a kernel of the same kind.</summary>
+    public bool Memory64 { get; init; }
+
     /// <summary>
     /// The tasks the machine had parked, each on a thread of the host's, which a restore starts again all at once:
     /// it has as many threads started ahead (<see cref="KernelHost.PrepareRestore"/>). 0 where it is not known (a
@@ -84,7 +87,7 @@ public sealed class KernelSnapshot
             json.WriteString("fingerprint", Fingerprint);
             json.WriteNumber("cpus", Cpus);
             json.WriteNumber("tasks", Tasks);
-            json.WriteBoolean("memory64", false);
+            json.WriteBoolean("memory64", Memory64);
             json.WriteNumber("memoryBytes", Memory.Size);
             json.WriteNumber("freeBytes", FreeBytes);
             json.WriteNumber("monotonicMs", MonotonicNanoseconds / 1e6);
@@ -142,8 +145,7 @@ public sealed class KernelSnapshot
         var h = json.RootElement;
         int version = h.GetProperty("version").GetInt32();
         if (version is not (1 or CurrentVersion)) throw new InvalidDataException($"unsupported snapshot version {version}");
-        if (h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True)
-            throw new InvalidDataException("the snapshot is of the memory64 kernel, which this host does not run");
+        bool memory64 = h.TryGetProperty("memory64", out var m64) && m64.ValueKind == JsonValueKind.True;
         long size = h.GetProperty("memoryBytes").GetInt64();
         if (size <= 0 || size % SnapshotMemory.ChunkSize != 0) throw new InvalidDataException($"bad memory size {size}");
         int inputBytes = h.GetProperty("inputBytes").GetInt32();
@@ -181,6 +183,7 @@ public sealed class KernelSnapshot
         {
             Fingerprint = h.GetProperty("fingerprint").GetString() ?? "",
             Cpus = h.TryGetProperty("cpus", out var cpus) && cpus.TryGetInt32(out int c) && c > 1 ? c : 1,
+            Memory64 = memory64,
             Tasks = h.TryGetProperty("tasks", out var tasks) && tasks.TryGetInt32(out int t) && t > 0 ? t : 0,
             Memory = memory,
             FreeBytes = h.TryGetProperty("freeBytes", out var fb) && fb.TryGetInt64(out long f) ? f : 0,
@@ -817,8 +820,10 @@ public sealed record DeviceSnapshots
 {
     /// <summary>kwvsock, or null when the machine had no vsock device.</summary>
     public VsockSnapshot? Vsock { get; init; }
-    /// <summary>kwnet, or null when the machine had no network.</summary>
+    /// <summary>rulidot-net, or null when the machine had no network.</summary>
     public NetworkSnapshot? Network { get; init; }
+    /// <summary>Virtual evdev input, separate from the console byte queue.</summary>
+    public InputSnapshot? Input { get; init; }
     /// <summary>kwshm, or null when the machine did not offer it.</summary>
     public ShmSnapshot? Shm { get; init; }
     /// <summary>The virtio balloon of free page reporting, or null when the machine did not offer it.</summary>
@@ -868,6 +873,23 @@ public sealed record DeviceSnapshots
                 foreach (byte b in n.Mac) json.WriteNumberValue(b);
                 json.WriteEndArray();
                 json.WriteEndObject();
+            }
+        }
+        if (Input is { } input)
+        {
+            json.WriteStartObject("input");
+            json.WriteNumber("mask", input.Mask);
+            Numbers("keys", input.Keys);
+            Numbers("buttons", input.Buttons);
+            Numbers("tabletButtons", input.TabletButtons);
+            Numbers("queue", input.Queue);
+            json.WriteEndObject();
+
+            void Numbers(string name, int[] values)
+            {
+                json.WriteStartArray(name);
+                foreach (int value in values) json.WriteNumberValue(value);
+                json.WriteEndArray();
             }
         }
         if (Shm is { } s)
@@ -1003,8 +1025,16 @@ public sealed record DeviceSnapshots
                     q.GetProperty("desc").GetUInt64(), q.GetProperty("avail").GetUInt64(), q.GetProperty("used").GetUInt64(), q.GetProperty("lastAvail").GetUInt16()))]),
                 b.GetProperty("actual").GetUInt32());
         }
+        InputSnapshot? input = null;
+        if (d.TryGetProperty("input", out var evdev))
+        {
+            int[] Numbers(string name) => [.. evdev.GetProperty(name).EnumerateArray().Select(v => v.GetInt32())];
+            input = new InputSnapshot(evdev.GetProperty("mask").GetInt32(), Numbers("keys"), Numbers("buttons"),
+                Numbers("tabletButtons"), Numbers("queue"));
+        }
         return new DeviceSnapshots
         {
+            Input = input,
             Vsock = vsock,
             Network = network,
             Shm = shm,
@@ -1021,9 +1051,14 @@ public sealed record DeviceSnapshots
     /// these, or null if it can: the restored kernel has exactly the drivers it had.
     /// </summary>
     public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon = false, bool sound = false, bool soundIn = false)
+        => Mismatch(vsock, network, mac, shm, balloon, sound, soundIn, input: false);
+
+    /// <summary>Check all devices, including the virtual input devices registered at boot.</summary>
+    public string? Mismatch(bool vsock, bool network, ReadOnlySpan<byte> mac, bool shm, bool balloon, bool sound, bool soundIn, bool input)
     {
         foreach (var (kind, had, present) in (ReadOnlySpan<(string, bool, bool)>)[("vsock", Vsock is not null, vsock), ("network", Network is not null, network), ("shm", Shm is not null, shm),
-            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn)])
+            ("free page reporting (virtio balloon)", Balloon is not null, balloon), ("sound", Sound is not null, sound), ("sound capture", SoundIn is not null, soundIn),
+            ("virtual input", Input is not null, input)])
         {
             if (had && !present) return $"the snapshot has a {kind} device, which this machine is not given";
             if (!had && present) return $"the snapshot has no {kind} device, but this machine is given one";
@@ -1032,6 +1067,9 @@ public sealed record DeviceSnapshots
         return null;
     }
 }
+
+/// <summary>Open evdev mask, pressed codes and pending events as device/type/code/value tuples.</summary>
+public sealed record InputSnapshot(int Mask, int[] Keys, int[] Buttons, int[] TabletButtons, int[] Queue);
 
 /// <summary>A stream of the sound card in a snapshot (kwsnd): whether the kernel had probed the card, and the stream's state.</summary>
 public sealed record SoundSnapshot(bool Probed, SoundState State);
@@ -1237,7 +1275,7 @@ public sealed record HostMount(string HostDirectory, string GuestPath, bool Read
     public ManagedFileSystem? FileSystem { get; init; }
 }
 
-/// <summary>kwnet's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
+/// <summary>rulidot-net's host side in a snapshot: the MAC the guest's driver got, or null if it had not started.</summary>
 public sealed record NetworkSnapshot(byte[]? Mac);
 
 /// <summary>kwshm's host side in a snapshot: whether its driver started, and the exports and their pages (the kernel keeps the pages held).</summary>

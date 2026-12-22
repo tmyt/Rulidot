@@ -193,6 +193,14 @@ public abstract class StorageTests(bool helper) : IAsyncLifetime
         });
         Assert.Equal(0, exitCode);
         Assert.Equal(["named"], _engine.Volumes.List().Select(v => v.Name));
+
+        await _engine.Volumes.RemoveAsync("named", Token);
+        Assert.Empty(_engine.Volumes.List());
+        // The disks went to the store's trash and are deleted after: by this process, or by the helper that ran the
+        // container once it has reported the exit
+        string trash = Path.Combine(_store, "trash");
+        for (int i = 0; i < 100 && Directory.Exists(trash) && Directory.GetFileSystemEntries(trash).Length > 0; i++) await Task.Delay(50, Token);
+        Assert.Empty(Directory.GetFileSystemEntries(trash));
     }
 
     [Fact]

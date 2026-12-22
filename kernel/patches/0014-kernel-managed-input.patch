@@ -1,0 +1,248 @@
+From cfd638e9587bcbbf771bf74d76089e4a37555048 Mon Sep 17 00:00:00 2001
+From: Codex <codex@openai.com>
+Date: Sun, 20 Dec 2026 16:32:00 +0000
+Subject: [PATCH] kernel: use rulidot-input in place of kwinput.c
+
+---
+ kernel/patches/linux/series                   |   2 +-
+ .../patches/linux/wasm-add-kw_defconfig.patch |   4 +-
+ kernel/patches/linux/wasm-managed-input.patch | 199 ++++++++++++++++++
+ 3 files changed, 202 insertions(+), 3 deletions(-)
+ create mode 100644 kernel/patches/linux/wasm-managed-input.patch
+
+diff --git a/kernel/patches/linux/series b/kernel/patches/linux/series
+index d28e776..e730fa3 100644
+--- a/kernel/patches/linux/series
++++ b/kernel/patches/linux/series
+@@ -30,7 +30,7 @@ wasm-add-the-Wasm-WebAssembly-architecture.patch
+ wasm-kwblk-host-backed-block-devices.patch
+ wasm-kwnet-an-Ethernet-device-backed-by-the-JavaScri.patch
+ wasm-kwfb-a-lazy-framebuffer-read-by-the-JavaScript-.patch
+-wasm-kwinput-a-keyboard-a-mouse-and-a-tablet-fed-by-.patch
++wasm-managed-input.patch
+ tty-sysrq-observe-keyboards-passively-on-wasm-instea.patch
+ wasm-kwsnd-ALSA-playback-and-capture-with-the-JavaSc.patch
+ wasm-kwvsock-an-AF_VSOCK-transport-to-the-JavaScript.patch
+diff --git a/kernel/patches/linux/wasm-add-kw_defconfig.patch b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+index 710723b..04b75cb 100644
+--- a/kernel/patches/linux/wasm-add-kw_defconfig.patch
++++ b/kernel/patches/linux/wasm-add-kw_defconfig.patch
+@@ -160,11 +160,11 @@ new file mode 100644
+ +# CONFIG_ETHERNET is not set
+ +# CONFIG_WLAN is not set
+ +CONFIG_KWNET=y
+-+# kwinput: keyboard and mouse as evdev devices when the host has a display
+++# rulidot-input: virtual keyboard, mouse and tablet via evdev
+ +CONFIG_INPUT=y
+ +# CONFIG_INPUT_MOUSEDEV is not set
+ +CONFIG_INPUT_EVDEV=y
+-+CONFIG_INPUT_KWINPUT=y
+++CONFIG_INPUT_RULIDOT=y
+ +# CONFIG_INPUT_KEYBOARD is not set
+ +# CONFIG_INPUT_MOUSE is not set
+ +# CONFIG_HID_SUPPORT is not set
+diff --git a/kernel/patches/linux/wasm-managed-input.patch b/kernel/patches/linux/wasm-managed-input.patch
+new file mode 100644
+index 0000000..86d1aac
+--- /dev/null
++++ b/kernel/patches/linux/wasm-managed-input.patch
+@@ -0,0 +1,199 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: Codex <codex@openai.com>
++Date: Sun, 20 Dec 2026 16:32:00 +0000
++Subject: [PATCH] wasm: bind Linux input devices to the rulidot-input driver
++
++---
++ drivers/input/Kconfig         |   6 ++
++ drivers/input/Makefile        |   1 +
++ drivers/input/rulidot_input.c | 160 ++++++++++++++++++++++++++++++++++
++ 3 files changed, 167 insertions(+)
++ create mode 100644 drivers/input/rulidot_input.c
++
++diff --git a/drivers/input/Kconfig b/drivers/input/Kconfig
++index 88ecdf521..81f7dda22 100644
++--- a/drivers/input/Kconfig
+++++ b/drivers/input/Kconfig
++@@ -154,2 +154,8 @@ config INPUT_EVDEV
++
+++config INPUT_RULIDOT
+++	bool "Rulidot input driver"
+++	depends on WASM
+++	help
+++	  Provide the Linux input bindings for a linked C# driver.
+++
++ config INPUT_KUNIT_TEST
++diff --git a/drivers/input/Makefile b/drivers/input/Makefile
++index 2cd6e1c9a..befdb9753 100644
++--- a/drivers/input/Makefile
+++++ b/drivers/input/Makefile
++@@ -20,2 +20,3 @@ obj-$(CONFIG_INPUT_JOYDEV)	+= joydev.o
++ obj-$(CONFIG_INPUT_EVDEV)	+= evdev.o
+++obj-$(CONFIG_INPUT_RULIDOT)	+= rulidot_input.o
++
++diff --git a/drivers/input/rulidot_input.c b/drivers/input/rulidot_input.c
++new file mode 100644
++index 000000000..d8e82e05e
++--- /dev/null
+++++ b/drivers/input/rulidot_input.c
++@@ -0,0 +1,160 @@
+++// SPDX-License-Identifier: GPL-2.0-only
+++/*
+++ * Linux input bindings for built-in Rulidot modules. The managed driver
+++ * describes the devices, handles IRQs and tracks opens. Only Linux owns
+++ * input_dev, the irq action and the pointers kept through a snapshot.
+++ * Host protocol and device slots derived from unkernel's kwinput.c
+++ * (Copyright (C) 2026 Pooya Parsa).
+++ */
+++#include <linux/init.h>
+++#include <linux/input.h>
+++#include <linux/interrupt.h>
+++#include <asm/irq.h>
+++#include <asm/wasm.h>
+++
+++#define MANAGED(name) __attribute__((import_module("rulidot_input"), import_name(#name)))
+++#define BIND(name) __attribute__((export_name("rulidot_input_" #name), used))
+++
+++int managed_input_init(long available) MANAGED(Init);
+++int managed_input_change(int mask, int slot, int open) MANAGED(Change);
+++void managed_input_interrupt(void *events) MANAGED(Interrupt);
+++
+++long wasm_driver_input_init(void) __unkernel_import(wasm_driver_input_init);
+++long wasm_driver_input_read(void *events, long max) __unkernel_import(wasm_driver_input_read);
+++void wasm_driver_input_state(u32 mask) __unkernel_import(wasm_driver_input_state);
+++
+++/* Typed Wasm exports used by the managed input API. */
+++BIND(irq) int rulidot_input_toggle_irq(int enable);
+++BIND(create) char *rulidot_input_create(unsigned int i, unsigned int vendor, unsigned int product);
+++BIND(capability) void rulidot_input_capability(int i, int type, int code);
+++BIND(absolute) void rulidot_input_absolute(int i, int code, int min, int max);
+++BIND(register) int rulidot_input_register(int i);
+++BIND(drop) void rulidot_input_drop(int i, int registered);
+++BIND(read) long rulidot_input_read(void);
+++BIND(report) void rulidot_input_report(unsigned int i, int type, int code, int value);
+++
+++/* One entry per bit of the host protocol. Access to open_mask is serialized
+++ * on CPU 0, where the host imports and WASM_IRQ_INPUT are serviced. */
+++static struct {
+++	char name[64], phys[64];
+++	struct input_dev *dev;
+++} slots[3];
+++static u32 open_mask;
+++static u32 events[64][3]; /* 64 x 12 bytes, dev/type/code/reserved/value */
+++
+++static long rulidot_input_change(void *arg)
+++{
+++	unsigned long bits = (unsigned long)arg;
+++
+++	open_mask = managed_input_change(open_mask, bits >> 1, bits & 1);
+++	wasm_driver_input_state(open_mask);
+++	return 0;
+++}
+++
+++static void change(struct input_dev *dev, bool open)
+++{
+++	unsigned long slot = (unsigned long)input_get_drvdata(dev);
+++	void *arg = (void *)(slot << 1 | open);
+++
+++#ifdef CONFIG_SMP
+++	kw_host_call(rulidot_input_change, arg);
+++#else
+++	rulidot_input_change(arg);
+++#endif
+++}
+++
+++static int rulidot_input_open(struct input_dev *dev)
+++{
+++	change(dev, true);
+++	return 0;
+++}
+++
+++static void rulidot_input_close(struct input_dev *dev)
+++{
+++	change(dev, false);
+++}
+++
+++static irqreturn_t rulidot_input_irq(int irq, void *data)
+++{
+++	managed_input_interrupt(events);
+++	return IRQ_HANDLED;
+++}
+++
+++int rulidot_input_toggle_irq(int enable)
+++{
+++	if (enable)
+++		return request_irq(WASM_IRQ_INPUT, rulidot_input_irq, 0, "rulidot-input", NULL);
+++	free_irq(WASM_IRQ_INPUT, NULL);
+++	return 0;
+++}
+++
+++char *rulidot_input_create(unsigned int i, unsigned int vendor, unsigned int product)
+++{
+++	struct input_dev *d;
+++
+++	if (i >= ARRAY_SIZE(slots) || slots[i].dev)
+++		return NULL;
+++	d = input_allocate_device();
+++	if (!d)
+++		return NULL;
+++	slots[i].dev = d;
+++	d->name = slots[i].name;
+++	d->phys = slots[i].phys;
+++	d->id.bustype = BUS_VIRTUAL;
+++	d->id.vendor = vendor;
+++	d->id.product = product;
+++	d->id.version = 1;
+++	d->open = rulidot_input_open;
+++	d->close = rulidot_input_close;
+++	input_set_drvdata(d, (void *)(unsigned long)i);
+++	return slots[i].name;
+++}
+++
+++void rulidot_input_capability(int i, int type, int code)
+++{
+++	input_set_capability(slots[i].dev, type, code);
+++}
+++
+++void rulidot_input_absolute(int i, int code, int min, int max)
+++{
+++	input_set_abs_params(slots[i].dev, code, min, max, 0, 0);
+++}
+++
+++int rulidot_input_register(int i)
+++{
+++	return input_register_device(slots[i].dev);
+++}
+++
+++void rulidot_input_drop(int i, int registered)
+++{
+++	if (registered)
+++		input_unregister_device(slots[i].dev);
+++	else
+++		input_free_device(slots[i].dev);
+++	slots[i].dev = NULL;
+++}
+++
+++long rulidot_input_read(void)
+++{
+++	return wasm_driver_input_read(events, ARRAY_SIZE(events));
+++}
+++
+++void rulidot_input_report(unsigned int i, int type, int code, int value)
+++{
+++	if (i < ARRAY_SIZE(slots) && slots[i].dev)
+++		input_event(slots[i].dev, type, code, value);
+++}
+++
+++static int __init rulidot_input_init(void)
+++{
+++	int err = managed_input_init(wasm_driver_input_init());
+++
+++	if (err == -ENODEV) {
+++		pr_info("rulidot-input: no host input\n");
+++		return 0;
+++	}
+++	if (!err)
+++		pr_info("rulidot-input: managed input driver registered\n");
+++	return err;
+++}
+++device_initcall(rulidot_input_init);

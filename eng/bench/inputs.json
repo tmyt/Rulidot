@@ -1,0 +1,16 @@
+{
+  // The images of the workloads, pinned by the digest of their index (docs/benchmarks.md, Inputs). Rulidot runs them
+  // by digest (ref@digest); go-linux and cs-linux by tag, which the runner records with the digest it should be.
+  // Docker Hub's images come from mirror.gcr.io (Docker Hub limits unauthenticated pulls), as in docs/perf.
+  // To move an image on: pull it (rulic pull REF prints its digest) and change the digest and the revision of every
+  // workload that uses it.
+  "images": {
+    "alpine": { "ref": "mirror.gcr.io/library/alpine:3.21", "digest": "sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab" },
+    "redis": { "ref": "mirror.gcr.io/library/redis:7-alpine", "digest": "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe" },
+    "postgres": { "ref": "mirror.gcr.io/library/postgres:17-alpine", "digest": "sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325" },
+    "node": { "ref": "mirror.gcr.io/library/node:22-alpine", "digest": "sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400" },
+    "debian": { "ref": "mirror.gcr.io/library/debian:bookworm-slim", "digest": "sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c" },
+    "runtime-deps": { "ref": "mcr.microsoft.com/dotnet/runtime-deps:10.0", "digest": "sha256:77715ec065db6f182bcccc57fe46b35d526b81d31c0bb0ff951ade2d2adcd414" },
+    "sdk": { "ref": "mcr.microsoft.com/dotnet/sdk:10.0", "digest": "sha256:75e4e163eab3277548a21815b44d3ac4aef3ecfd86150ab7543ba9074555dc2e" }
+  }
+}

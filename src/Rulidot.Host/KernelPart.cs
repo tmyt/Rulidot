@@ -7,21 +7,22 @@ namespace Rulidot.Host;
 
 /// <summary>
 /// A part of a kernel that is not in the kernel's module and not the host's either: the kernel's side brings it,
-/// and it answers one of the kernel's import modules. The host knows nothing of what such a part does, and no
-/// name of one: it finds a part by what the kernel's files say, and speaks with it through the kernel, by exports
-/// of the kernel that go with the import module. (The repository's kernel has one, its CPU for guest code:
-/// kernel/cpu, docs/guest-cpu-engine.md.)
+/// and it answers one of the kernel's import modules. The host discovers parts from the kernel's files.
+/// The import module identifies the control exports and the optional host services available to the part.
+/// The standard kernel has a CPU, an input driver and a network driver.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Where a part is found. A kernel's saved assembly may hold it, and then says so itself: its imports of the
-/// module are calls of a type's static methods (<see cref="CompiledModule.StaticImports"/>), and that type is
-/// the part's. The kernel's code and the part are then one assembly, and the host gives the part nothing. Else an
+/// A saved assembly records the provider for each import module (<see cref="CompiledModule.StaticImports"/>).
+/// Its compiled code calls the provider directly. An instance provider receives its memory in Start. An
 /// assembly beside the application may bring it (<see cref="BesidePattern"/>), which names the module and the
 /// type in its metadata (<see cref="ProviderMetadata"/>: "module=Namespace.Type"); the host then binds the
 /// kernel's imports to it and tells it where the instance's memory is, as it does with any imports of a kernel
 /// compiled when it starts (<c>static object Open()</c>, which gives <c>IReadOnlyDictionary&lt;string,
-/// Delegate&gt; Imports</c> and <c>void Attach(nint memory, ulong size)</c>).
+/// Delegate&gt; Imports</c> and <c>void Attach(nint memory, ulong size)</c>). An instance can also provide
+/// <c>void BindExports(Func&lt;string, Delegate&gt; exports)</c> to call back into its Linux instance and
+/// <c>void BindHostServices(Func&lt;string, Delegate&gt; resolve)</c> to bind the host operations
+/// offered to this module on this CPU. Resolvers are scoped to a machine and never stored in a snapshot.
 /// </para>
 /// <para>
 /// What the host must know of a part before it loads a kernel it asks the part's type, by name: the static
@@ -29,7 +30,7 @@ namespace Rulidot.Host;
 /// </para>
 /// <para>
 /// Everything else is said through the kernel, as text in a page of the kernel's memory, by the kernel's exports
-/// named after the import module M (for the repository's kernel: kernel/cpu/kw_emu.c). <c>M_words</c> gives the
+/// named after the import module M (for the repository's kernel: eng/kernel-modules). <c>M_words</c> gives the
 /// page's address. <c>M_option</c>: the page has "name=value", something the machine was asked for; 0, or -1
 /// with why in the page. <c>M_text(kind, index)</c>: a line of a kind into the page, and its length, or -1 for no
 /// such line; kinds 0, what the part is in a few words; 1, what the log should say when it starts; 2, what it
@@ -124,7 +125,7 @@ internal sealed class KernelPart
     public bool InTheKernelsAssembly { get; }
 
     /// <summary>It in a few words, for the log, as the part says it once its instance of the kernel is there.</summary>
-    public string Description { get; private set; } = "a part of the kernel's side";
+    public string? Description { get; private set; }
 
     /// <summary>What the log should say of it when it starts.</summary>
     public string[] Notes { get; private set; } = [];
@@ -143,12 +144,18 @@ internal sealed class KernelPart
     /// </summary>
     /// <param name="options">What the machine was asked for, by names that a part knows or leaves alone.</param>
     /// <exception cref="ArgumentException">The part has no such value of an option; the message is the part's.</exception>
-    public unsafe void Start(WasmInstance instance, IReadOnlyDictionary<string, string> options)
+    public unsafe void Start(WasmInstance instance, IReadOnlyDictionary<string, string> options, Func<string, Delegate>? services)
     {
-        // (a part in the kernel's own assembly finds the memory in the kernel's static state itself; where the
-        // kernel's state is an object per instance, the instance has an object of the part too, which is told)
+        // A saved kernel can open a provider in either state mode. Older static-method
+        // bindings find the memory in the kernel's own fields and have no object to attach.
         object? told = _beside ?? instance.GetStaticImports(Module);
         told?.GetType().GetMethod("Attach")!.Invoke(told, [(nint)instance.Memory.Pointer, instance.Memory.Size]);
+        // A driver can call typed Linux bindings in its own instance. A restored machine gets
+        // fresh delegates here too, before resuming at kw_resume instead of its initcalls.
+        if (told?.GetType().GetMethod("BindExports", [typeof(Func<string, Delegate>)]) is { } bind)
+            bind.Invoke(told, [new Func<string, Delegate>(instance.GetFunction<Delegate>)]);
+        if (services is not null && told?.GetType().GetMethod("BindHostServices", [typeof(Func<string, Delegate>)]) is { } connect)
+            connect.Invoke(told, [services]);
         foreach (string export in (string[])["words", "option", "text", "close"])
         {
             if (!instance.HasExport($"{Module}_{export}"))
@@ -168,7 +175,8 @@ internal sealed class KernelPart
             // (from here on it is asked for its lines, which makes it what it was asked to be)
             _instance = instance;
         }
-        Description = (Lines(TextDescription) is [string said, ..] ? said : Description) + (InTheKernelsAssembly ? ", in the kernel's own assembly" : "");
+        if (Lines(TextDescription) is [string said, ..])
+            Description = said + (InTheKernelsAssembly ? ", in the kernel's own assembly" : "");
         Notes = Lines(TextNotes);
     }
 

@@ -1,0 +1,17 @@
+{
+  // tests/guest/Rulidot.GuestWeb (Kestrel) behind a published port, requests from the runner: its start to its first
+  // answer, requests a second of GET /sum/1000 with eight clients, latencies
+  "id": "http", "set": "network", "title": "ASP.NET Core behind a published port", "tier": "standard",
+  "kind": "host", "handler": "http", "image": "runtime-deps", "memory": 1024,
+  "mounts": { "/apps": "input:guest-apps" }, "command": ["/apps/Rulidot.GuestWeb/Rulidot.GuestWeb"],
+  "env": { "ASPNETCORE_URLS": "http://0.0.0.0:5000", "DOTNET_gcServer": "0" },
+  "options": { "port": 5000, "path": "/", "load": "/sum/1000", "clients": 8 },
+  "requires": ["guest-apps"], "timeout": 600, "threshold": 0.10,
+  "metrics": {
+    "ready": { "label": "The start to its first answer" },
+    "rps": { "label": "Requests a second" },
+    "p50": { "label": "Latency, median" },
+    "p99": { "label": "Latency, 99th percentile" }
+  },
+  "hidden": ["errors"]
+}

@@ -28,6 +28,7 @@ public class KernelSplitTests
             Collectible = true,
             GuardedMemory = true,
             SplitFunctions = FunctionSplitOptions.OutsideLoops,
+            UnusedLowMemory = Rulidot.Host.KernelHost.UnusedLowMemoryOf(kernel),
         });
         Assert.True(compiled.SplitRegions > 0, "nothing was split");
 

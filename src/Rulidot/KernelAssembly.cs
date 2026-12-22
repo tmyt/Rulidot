@@ -77,6 +77,25 @@ public static class KernelAssembly
     /// <summary>The compilation ID that the saved assembly at <paramref name="assemblyPath"/> says it was saved with; null for a file that is no saved assembly.</summary>
     internal static string? CompilationIdOf(string assemblyPath) => Read(assemblyPath).Info?.CompilationId;
 
+    // The first use of the PE metadata reader can take as long as opening the
+    // Wasm file. Read the candidate in parallel with that open. Start still
+    // checks the file key, compilation ID, memory mode and split functions.
+    internal static Thread? ReadAhead(string assemblyPath)
+    {
+        if (!File.Exists(assemblyPath)) return null;
+        var reader = new Thread(() =>
+        {
+            try { Read(assemblyPath); }
+            catch (Exception)
+            {
+                // Speculative reads must never take down the process. A start
+                // that actually needs this file retries and reports any error.
+            }
+        }) { IsBackground = true, Name = "Rulidot kernel metadata" };
+        reader.Start();
+        return reader;
+    }
+
     /// <summary>
     /// Whether the saved assembly at <paramref name="assemblyPath"/> holds the kernel with its huge functions split
     /// (<see cref="SaveAsync"/>): what the JIT needs, and not what crossgen2 compiles best.
@@ -85,21 +104,23 @@ public static class KernelAssembly
 
     // What a saved assembly's metadata says, by the file as it is (its path, length and time): a machine's start
     // asks three times over, and a process starts machine after machine of one file
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (SavedAssemblyInfo? Info, string? CpuSources)> s_read = new();
+    private readonly record struct Metadata(SavedAssemblyInfo? Info, string? CpuSources, string? ModuleSources);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Metadata> s_read = new();
 
-    private static (SavedAssemblyInfo? Info, string? CpuSources) Read(string assemblyPath)
+    private static Metadata Read(string assemblyPath)
     {
         var file = new FileInfo(assemblyPath);
-        if (!file.Exists) return (null, null);
+        if (!file.Exists) return default;
         string key = KeyOf(file);
         if (s_read.TryGetValue(key, out var read)) return read;
-        read = (WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), ReadCpuSources(assemblyPath));
+        var (cpu, modules) = ReadSources(assemblyPath);
+        read = new Metadata(WasmCompiler.ReadSavedAssemblyInfo(assemblyPath), cpu, modules);
         return Remember(key, read);
     }
 
     private static string KeyOf(FileInfo file) => $"{file.FullName}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
 
-    private static (SavedAssemblyInfo? Info, string? CpuSources) Remember(string key, (SavedAssemblyInfo? Info, string? CpuSources) read)
+    private static Metadata Remember(string key, Metadata read)
     {
         if (s_read.Count >= 16) s_read.Clear();
         return s_read[key] = read;
@@ -109,8 +130,8 @@ public static class KernelAssembly
     /// What the saved assembly's metadata says, taken from a note in <paramref name="directory"/> where an earlier
     /// process left one for the file as it is (its path, length and time), and left there for the next process where
     /// it has to be read. A process that runs the precompiled kernel asks what the saved assembly says only to
-    /// name the image (is it this kernel's, which CPU is in it), and reading that from a 12 MB assembly's metadata is
-    /// the first use of the metadata reader in the process: 25 to 40 ms of a start that takes 250, for four values.
+    /// name the image (is it this kernel's, which modules are in it), and reading that from a 12 MB assembly's metadata is
+    /// the first use of the metadata reader in the process: 25 to 40 ms of a start that takes 250, for a few values.
     /// The note is trusted as the process's own memory of the file is: by the file's path, length and time. An
     /// image that was found by a note that is wrong is still not loaded for another kernel: it carries the ID it
     /// was compiled with (<see cref="WasmCompiler.Load"/>).
@@ -124,10 +145,11 @@ public static class KernelAssembly
         string note = Path.Combine(directory, $"saved-{Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..32]}.txt");
         try
         {
-            // The key in full, then the ID, the memory, the split and the CPU's sources ("" for none)
-            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, var guarded and ("0" or "1"), var split and ("0" or "1"), var cpu] && noted == key)
+            // The key in full, then the ID, the memory, the split and the providers' sources ("" for none)
+            if (File.Exists(note) && File.ReadAllLines(note) is [NoteVersion, var noted, { Length: > 0 } id, var guarded and ("0" or "1"), var split and ("0" or "1"), var cpu, var modules] && noted == key)
             {
-                Remember(key, (new SavedAssemblyInfo(id, guarded == "1", split == "1"), cpu.Length > 0 ? cpu : null));
+                Remember(key, new Metadata(new SavedAssemblyInfo(id, guarded == "1", split == "1"),
+                    cpu.Length > 0 ? cpu : null, modules.Length > 0 ? modules : null));
                 return;
             }
         }
@@ -140,7 +162,7 @@ public static class KernelAssembly
         {
             Directory.CreateDirectory(directory);
             string temp = $"{note}.{Environment.ProcessId}.tmp";
-            File.WriteAllLines(temp, [NoteVersion, key, info.CompilationId, info.GuardedMemory ? "1" : "0", info.SplitFunctions ? "1" : "0", read.CpuSources ?? ""]);
+            File.WriteAllLines(temp, [NoteVersion, key, info.CompilationId, info.GuardedMemory ? "1" : "0", info.SplitFunctions ? "1" : "0", read.CpuSources ?? "", read.ModuleSources ?? ""]);
             File.Move(temp, note, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -148,7 +170,7 @@ public static class KernelAssembly
         }
     }
 
-    private const string NoteVersion = "rulidot saved assembly 1";
+    private const string NoteVersion = "rulidot saved assembly 3";
 
     /// <summary>
     /// The kernel's CPU for guest code in a saved assembly, where the two are one file (eng/update-kernel puts the
@@ -158,30 +180,38 @@ public static class KernelAssembly
     /// </summary>
     public static string? CpuSources(string assemblyPath) => Read(assemblyPath).CpuSources;
 
-    private static string? ReadCpuSources(string assemblyPath)
+    internal static string? ModuleSources(string assemblyPath) => Read(assemblyPath).ModuleSources;
+
+    private static (string? Cpu, string? Modules) ReadSources(string assemblyPath)
     {
         try
         {
             using var file = File.OpenRead(assemblyPath);
             using var pe = new System.Reflection.PortableExecutable.PEReader(file);
-            if (!pe.HasMetadata) return null;
+            if (!pe.HasMetadata) return default;
             var md = System.Reflection.Metadata.PEReaderExtensions.GetMetadataReader(pe);
+            string? cpu = null, modules = null;
             foreach (var handle in md.TypeDefinitions)
             {
                 var type = md.GetTypeDefinition(handle);
+                bool isCpu = md.StringComparer.Equals(type.Name, "KernelCpu") && md.StringComparer.Equals(type.Namespace, "Rulidot.GuestCpu");
+                if (!isCpu && !(md.StringComparer.Equals(type.Name, "ModuleSources") && md.StringComparer.Equals(type.Namespace, "Rulidot.Kernel.Modules")))
+                    continue;
                 foreach (var fieldHandle in type.GetFields())
                 {
                     var field = md.GetFieldDefinition(fieldHandle);
                     if (!md.StringComparer.Equals(field.Name, "SourceHash") || field.GetDefaultValue().IsNil) continue;
                     var blob = md.GetBlobReader(md.GetConstant(field.GetDefaultValue()).Value);
-                    return blob.ReadUTF16(blob.Length);
+                    if (isCpu) cpu = blob.ReadUTF16(blob.Length);
+                    else modules = blob.ReadUTF16(blob.Length);
+                    break;
                 }
             }
-            return null;
+            return (cpu, modules);
         }
         catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
         {
-            return null;
+            return default;
         }
     }
 
@@ -204,7 +234,7 @@ public static class KernelAssembly
     /// crossgen2: that has no such limits, and whole functions are faster then.
     /// </param>
     /// <param name="cpuInAssembly">
-    /// The kernel's code calls its CPU for guest code (the imports of "kw_emu") as methods of the kernel side's type
+    /// The kernel's code calls its CPU for guest code (the imports of "rulidot_cpu") as methods of the kernel side's type
     /// with nothing in between. The saved assembly then is of use only once that type's assembly has been put into
     /// it (eng/update-kernel does both); until then it does not load, and the kernel is compiled instead.
     /// </param>
@@ -228,8 +258,9 @@ public static class KernelAssembly
                     GuardedMemory = guardedMemory,
                     SplitFunctions = splitFunctions ? FunctionSplitOptions.OutsideLoops : null,
                     StaticImports = staticImports,
-                    // (an SMP kernel's code is one for all its CPUs)
                     StateMode = Host.KernelHost.StateModeOf(kernel),
+                    UnusedLowMemory = Host.KernelHost.UnusedLowMemoryOf(kernel),
+                    OpenImportProviders = cpuInAssembly,
                     // (the assembly is all a start takes of the kernel; the SMP kernel's patch is of no use to it)
                     KeepModule = true,
                     KeepCustomSection = static name => name != Host.KernelPatch.SmpPatchSection,

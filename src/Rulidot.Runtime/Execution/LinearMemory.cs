@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -11,19 +12,38 @@ namespace Rulidot.Runtime.Execution;
 /// </summary>
 /// <remarks>
 /// A guarded memory (<see cref="TryAllocateGuarded"/>) has inaccessible address space reserved behind it, as far as a
-/// 32-bit memory access can reach. Code compiled for one (<see cref="Compilation.WasmCompilerOptions.GuardedMemory"/>)
+/// memory access can reach. Code compiled for one (<see cref="Compilation.WasmCompilerOptions.GuardedMemory"/>)
 /// forms its addresses without checking them: an access out of bounds lands in the reservation and faults, which
-/// stops the process (the runtime reports an access violation; it is not a trap that can be caught).
+/// stops the process (the runtime reports an access violation; it is not a trap that can be caught). A 32-bit
+/// access reaches 4 GiB of index and 4 GiB of offset past the base. A memory64 access would reach anywhere, so its
+/// index is masked to <see cref="AddressSpan"/> first (<see cref="AddressMask"/>): an address past the memory's
+/// size and inside the span faults, and one past the span wraps around inside it, as the 32-bit memory's
+/// truncation of the kernel's 64-bit addresses did.
 /// </remarks>
 public sealed unsafe class LinearMemory : IDisposable
 {
     public const ulong PageSize = 65536;
 
     /// <summary>
-    /// The address space of a guarded memory: every address a 32-bit index plus a 32-bit offset can form, and the
-    /// bytes an access reads or writes there.
+    /// The address space of a guarded memory of at most 4 GiB: every address a 32-bit index plus a 32-bit offset can
+    /// form, and the bytes an access reads or writes there. A larger memory reserves more (<see cref="GuardedReservationOf"/>).
     /// </summary>
     public const ulong GuardedReservation = (1UL << 33) + PageSize;
+
+    /// <summary>The least <see cref="AddressSpan"/> of a guarded memory: what a 32-bit index can reach.</summary>
+    public const ulong MinimumAddressSpan = 1UL << 32;
+
+    /// <summary>
+    /// The span that a guarded memory of <paramref name="size"/> bytes masks a memory64 index to: the power of two
+    /// that holds the memory, and at least <see cref="MinimumAddressSpan"/>, so that a 32-bit index stays inside it too.
+    /// </summary>
+    public static ulong AddressSpanOf(ulong size) => size <= MinimumAddressSpan ? MinimumAddressSpan : BitOperations.RoundUpToPowerOf2(size);
+
+    /// <summary>
+    /// The address space a guarded memory of <paramref name="size"/> bytes reserves: its <see cref="AddressSpanOf"/>,
+    /// a 32-bit offset past it and the bytes an access reads or writes there (<see cref="GuardedReservation"/> up to 4 GiB).
+    /// </summary>
+    public static ulong GuardedReservationOf(ulong size) => AddressSpanOf(size) + (1UL << 32) + PageSize;
 
     private static readonly Lazy<bool> s_guardSupported = new(() =>
     {
@@ -51,6 +71,7 @@ public sealed unsafe class LinearMemory : IDisposable
     public static LinearMemory Allocate(ulong pages)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("big-endian hosts are not supported");
+        if (pages > MaximumPages || pages * PageSize > (ulong)nuint.MaxValue) throw new OutOfMemoryException($"a memory of {pages} pages is larger than this process can address");
         ulong size = pages * PageSize;
         // Like calloc: the OS maps zero pages on demand for large regions, so do not touch the whole range
         var p = (byte*)NativeMemory.AllocZeroed((nuint)Math.Max(size, 16));
@@ -61,28 +82,44 @@ public sealed unsafe class LinearMemory : IDisposable
     public static bool IsGuardSupported => s_guardSupported.Value;
 
     /// <summary>
-    /// Allocates zero-initialized memory with the rest of <see cref="GuardedReservation"/> reserved behind it and
-    /// inaccessible, or returns null when the address space or the memory is not to be had (a 32-bit process, a limit
-    /// on the address space).
+    /// Allocates zero-initialized memory with the rest of its reservation (<see cref="GuardedReservationOf"/>:
+    /// <see cref="GuardedReservation"/> up to 4 GiB) reserved behind it and inaccessible, or returns null when the
+    /// address space or the memory is not to be had (a 32-bit process, a limit on the address space).
     /// </summary>
     public static LinearMemory? TryAllocateGuarded(ulong pages)
     {
         if (!BitConverter.IsLittleEndian) throw new PlatformNotSupportedException("big-endian hosts are not supported");
+        if (nint.Size < 8 || pages > MaximumPages) return null;
         ulong size = pages * PageSize;
-        if (nint.Size < 8 || size > 1UL << 32) return null;
-        byte* p = VirtualMemory.Reserve(GuardedReservation);
+        ulong reserved = GuardedReservationOf(size);
+        byte* p = VirtualMemory.Reserve(reserved);
         if (p == null) return null;
         if (size != 0 && !VirtualMemory.Commit(p, size))
         {
-            VirtualMemory.Release(p, GuardedReservation);
+            VirtualMemory.Release(p, reserved);
             return null;
         }
         if (s_largePages) VirtualMemory.PreferLargePages(p, size);
-        return new LinearMemory(p, size, GuardedReservation);
+        return new LinearMemory(p, size, reserved);
     }
+
+    /// <summary>
+    /// The most pages a memory may have here: 2^48 bytes, as far as a host's user address space goes (and well past
+    /// what any host can commit).
+    /// </summary>
+    public const ulong MaximumPages = (1UL << 48) / PageSize;
 
     /// <summary>Whether the memory has guard pages behind it: only then may code compiled for a guarded memory run on it.</summary>
     public bool IsGuarded => _reserved != 0;
+
+    /// <summary>
+    /// What code compiled for a guarded memory64 masks its index to (<see cref="AddressSpanOf"/>): the reservation
+    /// holds this much and a 32-bit offset past it. 0 for a memory without guards.
+    /// </summary>
+    public ulong AddressSpan => _reserved != 0 ? AddressSpanOf(Size) : 0;
+
+    /// <summary>The mask of a memory64 index on a guarded memory (<see cref="AddressSpan"/> − 1); all ones for a memory without guards.</summary>
+    public ulong AddressMask => _reserved != 0 ? AddressSpan - 1 : ulong.MaxValue;
 
     public byte* Pointer
     {

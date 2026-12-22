@@ -16,8 +16,8 @@
     or above the current directory), the file is to be the one the linked kernel was saved from, and it is read
     once: a file that is noted as that one is not read again.
 
-    What such an executable cannot do: more than one machine of a kernel at a time (the UP kernel's state is in
-    static fields, and a linked assembly is there once), a kernel other than the ones linked (compiling at
+    What such an executable cannot do: more than one machine of a kernel at a time (the host reserves
+    the linked assembly for the machine), a kernel other than the ones linked (compiling at
     start-up, the precompiled image), and blocks as CIL where the engine makes no machine code.
   -->
   <PropertyGroup>
@@ -25,7 +25,7 @@
     <OptimizationPreference>Speed</OptimizationPreference>
     <!-- The engine makes x64 code for AVX2, LZCNT and BMI1 and asks the runtime whether the CPU has them, which code
          that is compiled ahead for the least x64 CPU answers with no. The executable is for such a CPU (x86-64-v3). -->
-    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v3</IlcInstructionSet>
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) or ('$(RuntimeIdentifier)' == '' and $(NETCoreSdkRuntimeIdentifier.EndsWith('-x64')))">x86-64-v3</IlcInstructionSet>
     <InvariantGlobalization>true</InvariantGlobalization>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <!-- The host binds the kernel by reflection over an assembly that is kept whole: the analysis has nothing to say of it -->
@@ -33,10 +33,15 @@
     <NoWarn>$(NoWarn);IL2026;IL2104;IL3000;IL3050;IL3053</NoWarn>
     <!-- The saved assembly is named as its file (unkernel.cil.dll, the extension included: eng/update-kernel), and the
          compiler finds a reference by its file's name without the extension -->
+    <!-- The experimental C# modules build has its own inputs and staging directory. -->
+    <_RulidotKernelSource>$(MSBuildThisFileDirectory)../kernel</_RulidotKernelSource>
+    <_RulidotKernelStage>$(MSBuildProjectDirectory)/obj/kernel</_RulidotKernelStage>
+    <_RulidotKernelSource Condition="'$(_RulidotModuleDirectory)' != ''">$(MSBuildThisFileDirectory)../artifacts/$(_RulidotModuleDirectory)</_RulidotKernelSource>
+    <_RulidotKernelStage Condition="'$(_RulidotModuleDirectory)' != ''">$(MSBuildProjectDirectory)/obj/$(_RulidotModuleDirectory)</_RulidotKernelStage>
     <_RulidotLinkedKernelName>unkernel.cil.dll</_RulidotLinkedKernelName>
-    <_RulidotLinkedKernel>$(MSBuildProjectDirectory)/obj/kernel/$(_RulidotLinkedKernelName).dll</_RulidotLinkedKernel>
+    <_RulidotLinkedKernel>$(_RulidotKernelStage)/$(_RulidotLinkedKernelName).dll</_RulidotLinkedKernel>
     <_RulidotLinkedSmpKernelName>unkernel.smp.cil.dll</_RulidotLinkedSmpKernelName>
-    <_RulidotLinkedSmpKernel>$(MSBuildProjectDirectory)/obj/kernel/$(_RulidotLinkedSmpKernelName).dll</_RulidotLinkedSmpKernel>
+    <_RulidotLinkedSmpKernel>$(_RulidotKernelStage)/$(_RulidotLinkedSmpKernelName).dll</_RulidotLinkedSmpKernel>
   </PropertyGroup>
 
   <ItemGroup>
@@ -76,10 +81,10 @@
   </Target>
 
   <Target Name="CopyLinkedKernel" BeforeTargets="ResolveAssemblyReferences;BeforeBuild"
-          Inputs="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll;$(MSBuildThisFileDirectory)../kernel/unkernel.smp.cil.dll"
+          Inputs="$(_RulidotKernelSource)/unkernel.cil.dll;$(_RulidotKernelSource)/unkernel.smp.cil.dll"
           Outputs="$(_RulidotLinkedKernel);$(_RulidotLinkedSmpKernel)">
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.cil.dll" DestinationFiles="$(_RulidotLinkedKernel)" />
-    <Copy SourceFiles="$(MSBuildThisFileDirectory)../kernel/unkernel.smp.cil.dll" DestinationFiles="$(_RulidotLinkedSmpKernel)" />
+    <Copy SourceFiles="$(_RulidotKernelSource)/unkernel.cil.dll" DestinationFiles="$(_RulidotLinkedKernel)" />
+    <Copy SourceFiles="$(_RulidotKernelSource)/unkernel.smp.cil.dll" DestinationFiles="$(_RulidotLinkedSmpKernel)" />
   </Target>
 
 </Project>

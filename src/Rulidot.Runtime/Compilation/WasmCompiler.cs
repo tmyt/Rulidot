@@ -46,11 +46,22 @@ public sealed record WasmCompilerOptions
     /// </summary>
     public bool GuardedMemory { get; init; }
     /// <summary>
+    /// How much of its memory's start the module never accesses, in bytes (0, the default: nothing is known of it).
+    /// A program that keeps the first page free of data, as most do for the sake of null pointers, never has a
+    /// valid access there, and the compiler may then take a constant below this that is added to an address
+    /// for the offset of the load or store the sum is the address of: <c>(p + 8) &amp; mask</c> of a guarded
+    /// memory64 becomes <c>(p &amp; mask) + 8</c>, one mask for every field of what <c>p</c> points to and the 8
+    /// a part of the instruction that accesses it. The two differ only where the sum wraps around (the memory's
+    /// span, or 2^32 for a 32-bit memory, or 2^64): then the access was one below the constant, in the part that
+    /// is not accessed, and now is one past the memory, which a checked memory traps and a guarded one faults for.
+    /// </summary>
+    public long UnusedLowMemory { get; init; }
+    /// <summary>
     /// Import modules that are not bound when the module is instantiated but when it is compiled: by the module's
     /// name, a type whose public static methods are the module's functions, each of the import's name and of its
     /// signature (i32: int, i64: long, f32: float, f64: double). The compiled code calls them with nothing in
     /// between, where an import otherwise is a delegate that the instantiation fills in. With
-    /// <see cref="WasmStateMode.Argument"/> the code's instances each need the imports' state for themselves: the
+    /// <see cref="WasmStateMode.Argument"/> or <see cref="OpenImportProviders"/> each instance gets its own imports. The
     /// type then has a public static method <c>Open</c> without parameters whose return type is a class with the
     /// functions as public instance methods; each instance of the module gets an object of it from <c>Open</c>
     /// (<see cref="Execution.WasmInstance.GetStaticImports"/>), and the code calls that object's methods. For a module that is
@@ -58,6 +69,12 @@ public sealed record WasmCompilerOptions
     /// <see cref="WasmCompiler.Load"/> takes the assembly only when it holds the type.
     /// </summary>
     public IReadOnlyDictionary<string, Type>? StaticImports { get; init; }
+    /// <summary>
+    /// Call each bound provider's <c>Open()</c> on instantiation even with <see cref="WasmStateMode.Static"/>.
+    /// The single instance holds its import objects in static fields. This keeps the Wasm functions'
+    /// signatures unchanged while allowing the providers to be reused with both state modes.
+    /// </summary>
+    public bool OpenImportProviders { get; init; }
     /// <summary>
     /// <see cref="WasmCompiler.Save"/> keeps the module in the assembly, without its code
     /// (<see cref="Wasm.WasmModule.WithoutCode"/>): the assembly is then all that running the module takes
@@ -113,7 +130,7 @@ public static partial class WasmCompiler
     public const string ExportMethodPrefix = "export:";
     /// <summary>With <see cref="WasmStateMode.Argument"/>: the state class's instance method that calls the module's start function.</summary>
     public const string StartMethodName = "start:";
-    /// <summary>With <see cref="WasmStateMode.Argument"/>: before an import module's name, the state class's field with the instance's object of the module's functions (<see cref="WasmCompilerOptions.StaticImports"/>).</summary>
+    /// <summary>Prefix of the state field holding a bound provider's instance (<see cref="WasmCompilerOptions.StaticImports"/>).</summary>
     public const string StaticImportsFieldPrefix = "imports:";
     /// <summary>The method of a type of <see cref="WasmCompilerOptions.StaticImports"/> that gives an instance's object of the functions (<see cref="WasmStateMode.Argument"/>).</summary>
     public const string StaticImportsOpenMethodName = "Open";
@@ -428,6 +445,8 @@ public static partial class WasmCompiler
             state.DefineField("MemLimit4", typeof(ulong), staticField),
             state.DefineField("MemLimit8", typeof(ulong), staticField),
         ];
+        // (a guarded memory64's index mask: LinearMemory.AddressMask)
+        var memMaskField = state.DefineField("MemMask", typeof(ulong), staticField);
         // The function table: its first entry's address for the code, and the table itself, which the field keeps
         // from being collected while the code can run
         var table = state.DefineField(TableFieldName, typeof(nint), staticField);
@@ -455,21 +474,26 @@ public static partial class WasmCompiler
             if (options.StaticImports is { } statics && statics.TryGetValue(imp.Module, out Type? provider))
             {
                 // Bound now: a call of the type's method of that name (the field stays, and stays empty)
-                if (mode == WasmStateMode.Argument)
+                if (mode == WasmStateMode.Argument || options.OpenImportProviders)
                 {
                     // Of the instance's object of the module's functions (the state's field, which instantiation fills in)
                     if (!importObjects.TryGetValue(imp.Module, out var held))
                     {
                         var opened = provider.GetMethod(StaticImportsOpenMethodName, BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly, Type.EmptyTypes)?.ReturnType;
                         if (opened is null || !opened.IsClass || opened == typeof(object))
-                            throw new InvalidOperationException($"{provider.FullName} has no public static method {StaticImportsOpenMethodName}() that gives a class with the functions of \"{imp.Module}\": code for several instances calls the imports on an object per instance");
+                            throw new InvalidOperationException($"{provider.FullName} has no public static method {StaticImportsOpenMethodName}() that gives a class with the functions of \"{imp.Module}\"");
                         importObjects[imp.Module] = held = state.DefineField(StaticImportsFieldPrefix + imp.Module, opened, staticField);
                     }
                     var method = held.FieldType.GetMethod(imp.Name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly, CompilationContext.ParamTypes(ft));
                     if (method is null || method.ReturnType != CompilationContext.ReturnType(ft))
                         throw new InvalidOperationException($"{held.FieldType.FullName} has no public instance method {imp.Name} of the import {imp.Module}.{imp.Name}'s signature {ft}");
-                    il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
-                    il.Emit(OpCodes.Ldfld, held);
+                    if (mode == WasmStateMode.Static)
+                        il.Emit(OpCodes.Ldsfld, held);
+                    else
+                    {
+                        il.Emit(OpCodes.Ldarg, (short)ft.Params.Length);
+                        il.Emit(OpCodes.Ldfld, held);
+                    }
                     for (int p = 0; p < ft.Params.Length; p++) il.Emit(OpCodes.Ldarg, (short)p);
                     il.Emit(method.IsVirtual && !held.FieldType.IsSealed ? OpCodes.Callvirt : OpCodes.Call, method);
                     il.Emit(OpCodes.Ret);
@@ -537,6 +561,8 @@ public static partial class WasmCompiler
             MemField = memField,
             MemSizeField = memSizeField,
             MemLimitFields = limits,
+            MemMaskField = memMaskField,
+            UnusedLowMemory = Math.Max(0, options.UnusedLowMemory),
             TableField = table,
             TableSize = module.Tables.Count > 0 ? checked((int)module.Tables[0].Limits.Min) : 0,
             PassiveDataField = passiveData,
@@ -582,7 +608,7 @@ public static partial class WasmCompiler
                 if (export.Kind == ExternalKind.Function && exported.Add(export.Name)) Entry(ExportMethodPrefix + export.Name, export.Index);
             if (module.StartFunction is { } start) Entry(StartMethodName, start);
         }
-        var (binding, stubs) = EmitBinding(mb, module, options, new BindingParts(state, stateConstructor, memField, memSizeField, limits, table, tableOwner,
+        var (binding, stubs) = EmitBinding(mb, module, options, new BindingParts(state, stateConstructor, memField, memSizeField, limits, memMaskField, table, tableOwner,
             passiveData, globals, importFields, importDelegateTypes, importObjects, functions, fills, entries));
         return new Emitted(state, [.. classes.Select(c => c.Type)], binding, stubs, typeIds, importDelegateTypes, names, registry, regions);
     }

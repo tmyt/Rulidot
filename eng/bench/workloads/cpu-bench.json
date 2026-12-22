@@ -1,0 +1,7 @@
+{
+  // eng/cpu-bench (BenchmarkDotNet): the engine's own work, medians and allocations, of each subject's checkout
+  "id": "cpu-bench", "set": "engine", "title": "The engine's micro-benchmarks (eng/cpu-bench)", "tier": "full",
+  "kind": "host", "handler": "cpu-bench", "implementations": ["rulidot"], "rounds": 1, "timeout": 5400,
+  "options": { "filter": "*", "job": "short" },
+  "metrics": { "*.alloc": { "unit": "B", "exact": true } }
+}

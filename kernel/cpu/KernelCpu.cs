@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Mayuki Sawatari
 using System.Diagnostics;
 using System.Globalization;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -30,15 +29,9 @@ public sealed record GuestCpuStatistics(CpuEngineStatistics Engine, long Runs, l
 /// <c>struct kw_regs</c>, the page tables), and it is under the kernel's license. A host has no reference to this
 /// assembly, and says nothing to it but through the kernel: what a machine was asked for goes to it and what it
 /// reports comes from it as words in a page of the kernel's memory, by exports of the kernel
-/// (kernel/cpu/kw_emu.c; <see cref="Seat.Option"/>, <see cref="Seat.Text"/>, <see cref="Seat.Close"/>). Where the
-/// kernel's assembly holds this, the kernel's code calls it and it uses that kernel's memory. Beside a kernel
-/// compiled when it starts, a host binds the kernel's imports to it and gives it each instance's memory
-/// (<see cref="KwEmu.Open"/>).
-/// </para>
-/// <para>
-/// The kernel is built without kwemu (eng/build-kernel.sh): the functions of the contract are in it calls of
-/// imports of the module <see cref="ImportModule"/> (kernel/cpu/kw_emu.c), which are <see cref="Seat.Imports"/>.
-/// All of the contract is answered here, and the kernel has no other CPU.
+/// (<see cref="Seat.Option"/>, <see cref="Seat.Text"/>, <see cref="Seat.Close"/>). Every instance opens its
+/// own <see cref="Seat"/> and attaches its memory. The saved kernel calls the methods of this object
+/// directly. A kernel compiled at startup uses the same methods through <see cref="Seat.Imports"/>.
 /// </para>
 /// <para>
 /// The engine reads the guest's page tables itself (the Sv48 layout of include/kw_emu.h: it never writes an entry,
@@ -212,11 +205,12 @@ public sealed unsafe partial class KernelCpu : IDisposable
     public static bool IsSupported => CpuEngine.IsSupported || CpuEngine.IlSupported || CpuEngine.AloneSupported;
 
     /// <summary>
-    /// The module of the kernel's imports that are this CPU: the kernel is linked with kernel/cpu/kw_emu.c
-    /// (eng/build-kernel.sh), in which the functions of the contract are calls of these imports. A host binds each
-    /// to the function of the same name in <see cref="Seat.Imports"/>.
+    /// The module that implements the kernel's guest CPU contract.
     /// </summary>
-    public const string ImportModule = "kw_emu";
+    public const string ImportModule = "rulidot_cpu";
+
+    /// <summary>One engine per CPU in both the saved kernel and the runtime compiler.</summary>
+    public static Seat Open() => new();
 
     /// <summary>The version of the contract that this CPU answers (KW_ABI_VERSION of include/kw_emu.h).</summary>
     public const int AbiVersion = 7;
@@ -493,7 +487,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
 
         /// <summary>
         /// kw_option: something the machine was asked for, "name=value" in the kernel's page for such words
-        /// (kernel/cpu/kw_emu.c), before the CPU is made. "engine": what the engine makes of the guest's code
+        /// before the CPU is made. "engine": what the engine makes of the guest's code
         /// (<see cref="Engines"/>); "instances": how many instances of the kernel the machine may come to have
         /// (more than one: their CPUs' engines are peers); "hypervisor" and "hypervisor_mode": whether and how the
         /// engine's code runs in a virtual machine of the host's hypervisor (<see cref="Hypervisors"/>,
@@ -503,7 +497,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// clock goes on from a snapshot's). 0: taken, or a name of no use here; -1: no value of that name, and the
         /// page has why.
         /// </summary>
-        internal int Option(long words, long size)
+        public int Option(long words, long size)
         {
             Memory();
             if (size <= 0 || (ulong)words > MemSize || (ulong)size > MemSize - (ulong)words) throw new InvalidOperationException($"kw_option: words of {size} bytes at {words:x}");
@@ -540,7 +534,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// (<see cref="Description"/>); 1, what a log should say when it starts (<see cref="Notes"/>); 2, what it
         /// did (<see cref="Report"/>); 3, what it counts, "name=number" (<see cref="Counters"/>).
         /// </summary>
-        internal int Text(int kind, int index, long words, long size)
+        public int Text(int kind, int index, long words, long size)
         {
             if ((uint)kind >= (uint)_lines.Length || index < 0) return -1;
             KernelCpu cpu = Cpu();
@@ -571,7 +565,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         }
 
         /// <summary>kw_close: the instance runs no more, and the CPU lets go of what it holds outside the kernel's memory.</summary>
-        internal void Close()
+        public void Close()
         {
             if (_host is not { } host) return;
             host.Dispose();
@@ -594,41 +588,41 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// </summary>
         public IReadOnlyDictionary<string, Delegate> Imports => new Dictionary<string, Delegate>
         {
-            ["kw_cpu_init"] = new Action<long, long, int>(CpuInit),
-            ["kw_run"] = new Func<long, long, int>(Run),
-            ["kw_set_pgd"] = new Action<long, long>(SetPgd),
-            ["kw_flush_tlb_all"] = new Action<long>(FlushAll),
-            ["kw_flush_tlb_range"] = new Action<long, long, long>(FlushRange),
-            ["kw_flush_icache"] = new Action<long, long, long>(FlushIcache),
-            ["kw_clear_reservation"] = new Action<long>(ClearReservation),
-            ["kw_isa_supported"] = new Func<long>(IsaSupported),
-            ["kw_set_isa"] = new Func<long, long, long>(SetIsa),
-            ["kw_host_reset"] = new Action<long>(Reset),
-            ["kw_counter_is_clock"] = new Func<long, int>(CounterIsClock),
-            ["kw_crc32c"] = new Func<int, long, long, int>(Crc32c),
-            ["kw_option"] = new Func<long, long, int>(Option),
-            ["kw_text"] = new Func<int, int, long, long, int>(Text),
-            ["kw_close"] = new Action(Close),
+            [nameof(CpuInit)] = new Action<long, long, int>(CpuInit),
+            [nameof(Run)] = new Func<long, long, int>(Run),
+            [nameof(SetPgd)] = new Action<long, long>(SetPgd),
+            [nameof(FlushAll)] = new Action<long>(FlushAll),
+            [nameof(FlushRange)] = new Action<long, long, long>(FlushRange),
+            [nameof(FlushIcache)] = new Action<long, long, long>(FlushIcache),
+            [nameof(ClearReservation)] = new Action<long>(ClearReservation),
+            [nameof(IsaSupported)] = new Func<long>(IsaSupported),
+            [nameof(SetIsa)] = new Func<long, long, long>(SetIsa),
+            [nameof(Reset)] = new Action<long>(Reset),
+            [nameof(CounterIsClock)] = new Func<long, int>(CounterIsClock),
+            [nameof(Crc32c)] = new Func<int, long, long, int>(Crc32c),
+            [nameof(Option)] = new Func<long, long, int>(Option),
+            [nameof(Text)] = new Func<int, int, long, long, int>(Text),
+            [nameof(Close)] = new Action(Close),
         };
 
         // (Run, and the two it calls: parts of their callers. A way out of generated code leaves the host's
         // predictor of returns out of step with the stack, by the guest's calls that have not returned, and every
         // return from there up to the kernel's loop is then one it has wrong: the fewer the better)
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal int Run(long cpu, long regs) => CoreOf(cpu, make: true)!.Run(regs);
-        internal void SetPgd(long cpu, long pgd) => CoreOf(cpu, make: true)!.SetPgd((ulong)pgd);
-        internal void FlushAll(long cpu) => CoreOf(cpu, make: false)?.FlushAll();
-        internal void FlushRange(long cpu, long start, long end)
+        public int Run(long cpu, long regs) => CoreOf(cpu, make: true)!.Run(regs);
+        public void SetPgd(long cpu, long pgd) => CoreOf(cpu, make: true)!.SetPgd((ulong)pgd);
+        public void FlushAll(long cpu) => CoreOf(cpu, make: false)?.FlushAll();
+        public void FlushRange(long cpu, long start, long end)
         {
             if (CoreOf(cpu, make: false) is not { } core) return;
             core.FlushFrom = (ulong)start;
             core.FlushRange((ulong)end);
         }
-        internal void FlushIcache(long cpu, long phys, long size) => CoreOf(cpu, make: true)!.FlushIcache((ulong)phys, (ulong)size);
-        internal void ClearReservation(long cpu) => CoreOf(cpu, make: false)?.ClearReservation();
-        internal static long IsaSupported() => (long)CpuEngine.IsaAll;
-        internal long SetIsa(long cpu, long isa) => (long)CoreOf(cpu, make: true)!.SetIsa((ulong)isa);
-        internal void Reset(long cpu) => ResetCore(cpu);
+        public void FlushIcache(long cpu, long phys, long size) => CoreOf(cpu, make: true)!.FlushIcache((ulong)phys, (ulong)size);
+        public void ClearReservation(long cpu) => CoreOf(cpu, make: false)?.ClearReservation();
+        public long IsaSupported() => (long)CpuEngine.IsaAll;
+        public long SetIsa(long cpu, long isa) => (long)CoreOf(cpu, make: true)!.SetIsa((ulong)isa);
+        public void Reset(long cpu) => ResetCore(cpu);
 
         /// <summary>
         /// kw_counter_is_clock: whether the counter that the guest reads (CNTVCT_EL0) is the kernel's monotonic clock,
@@ -636,7 +630,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// the CPU its clock (<see cref="Option"/>, "clock"). The kernel asks when its CPU is made, and again in a
         /// new instance of a snapshot.
         /// </summary>
-        internal int CounterIsClock(long cpu) => Cpu().Clock is not null ? 1 : 0;
+        public int CounterIsClock(long cpu) => Cpu().Clock is not null ? 1 : 0;
 
         /// <summary>
         /// kw_crc32c: the CRC-32C of bytes of the kernel's memory, continued from a value, for the kernel's own
@@ -644,7 +638,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// may be called before the CPU is made, by any of the kernel's threads.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal int Crc32c(int crc, long p, long length)
+        public int Crc32c(int crc, long p, long length)
         {
             if (Mem is null) Memory();
             if ((ulong)p > MemSize || (ulong)length > MemSize - (ulong)p) throw new InvalidOperationException($"kw_crc32c: {length} bytes at {p:x}");
@@ -659,9 +653,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
         /// <summary>
         /// kw_cpu_init: the CPU's block is cleared and the CPU is as new, with every optional part of the
         /// instruction set. The kernel says how large it has made the block and which version of the contract it
-        /// was built with (kernel/cpu/kw_emu.c).
+        /// was built with (eng/kernel-modules/CpuContract.cs).
         /// </summary>
-        internal void CpuInit(long cpu, long size, int abi)
+        public void CpuInit(long cpu, long size, int abi)
         {
             if (abi != AbiVersion)
                 throw new InvalidOperationException($"the kernel was built with version {abi} of its contract with its CPU (include/kw_emu.h); this CPU answers version {AbiVersion}");
@@ -685,8 +679,7 @@ public sealed unsafe partial class KernelCpu : IDisposable
         }
 
         /// <summary>
-        /// The instantiated kernel's memory, from a host: for a kernel whose assembly is not this type's (one
-        /// compiled when it starts). In the kernel's own assembly nobody says it (<see cref="Memory"/>).
+        /// The instance's memory, attached by KernelPart before any CPU calls.
         /// </summary>
         public void Attach(nint memory, ulong size)
         {
@@ -694,22 +687,9 @@ public sealed unsafe partial class KernelCpu : IDisposable
             MemSize = size;
         }
 
-        /// <summary>
-        /// The kernel's memory where nobody has said it: this type is then in the kernel's own assembly, whose
-        /// state has where the instance's memory is and how much of it there is (the static fields "Mem" and
-        /// "MemSize" of "Wasm.State", which the kernel's compiled code reads its memory by, set when the kernel
-        /// was instantiated). The CPU uses the memory of the kernel it is in, as the kernel's code does.
-        /// </summary>
         private void Memory()
         {
-            if (Mem is not null) return;
-            const BindingFlags field = BindingFlags.Public | BindingFlags.Static | BindingFlags.DeclaredOnly;
-            Type? state = typeof(KernelCpu).Assembly.GetType("Wasm.State");
-            if (state?.GetField("Mem", field)?.GetValue(null) is not Pointer mem || state.GetField("MemSize", field)?.GetValue(null) is not ulong size
-                || Pointer.Unbox(mem) is null)
-                throw new InvalidOperationException("the kernel's CPU for guest code was not given the kernel's memory, and is not in an instantiated kernel's assembly");
-            Mem = (byte*)Pointer.Unbox(mem);
-            MemSize = size;
+            if (Mem is null) throw new InvalidOperationException("The CPU module needs the kernel's memory");
         }
 
         /// <summary>The engine of a guest CPU: the one used last, or found, or (for a CPU that runs now) made.</summary>

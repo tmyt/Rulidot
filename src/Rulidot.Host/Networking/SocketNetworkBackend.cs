@@ -3,6 +3,13 @@ using System.Net.Sockets;
 
 namespace Rulidot.Networking;
 
+// Only for data already copied out of guest memory. Other backends retain
+// the public synchronous span contract.
+internal interface IOwnedNetworkConnection
+{
+    void WriteOwned(ReadOnlyMemory<byte> data);
+}
+
 /// <summary>
 /// A <see cref="INetworkBackend"/> on this machine's TCP and UDP sockets and its resolver (upstream node/net.ts
 /// directBackend): the guest reaches whatever this process can reach.
@@ -64,11 +71,11 @@ public sealed class SocketNetworkBackend : INetworkBackend
     }
 
     /// <summary>One TCP connection: a receive loop (paused while the guest is slow) and a send loop.</summary>
-    private sealed class TcpFlow(SocketNetworkBackend owner, INetworkConnectionEvents events) : INetworkConnection, IDisposable
+    private sealed class TcpFlow(SocketNetworkBackend owner, INetworkConnectionEvents events) : INetworkConnection, IOwnedNetworkConnection, IDisposable
     {
         private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
         private readonly Lock _lock = new();
-        private readonly Queue<byte[]> _sendQueue = new();
+        private readonly Queue<ReadOnlyMemory<byte>> _sendQueue = new();
         private readonly SemaphoreSlim _sendSignal = new(0);
         private readonly CancellationTokenSource _cts = new();
         private TaskCompletionSource? _resume;
@@ -136,20 +143,20 @@ public sealed class SocketNetworkBackend : INetworkBackend
                 await _sendSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
                 while (true)
                 {
-                    byte[]? chunk;
+                    ReadOnlyMemory<byte> chunk;
                     bool end;
                     lock (_lock)
                     {
                         _sendQueue.TryDequeue(out chunk);
-                        end = chunk is null && _endRequested && !_localEnded;
+                        end = chunk.IsEmpty && _endRequested && !_localEnded;
                         if (end) _localEnded = true;
-                        if (chunk is null && !end && _localEnded && _remoteEnded) return;
+                        if (chunk.IsEmpty && !end && _localEnded && _remoteEnded) return;
                     }
-                    if (chunk is not null)
+                    if (!chunk.IsEmpty)
                     {
                         int sent = 0;
                         while (sent < chunk.Length)
-                            sent += await _socket.SendAsync(chunk.AsMemory(sent), SocketFlags.None, _cts.Token).ConfigureAwait(false);
+                            sent += await _socket.SendAsync(chunk[sent..], SocketFlags.None, _cts.Token).ConfigureAwait(false);
                         if (Interlocked.Add(ref _buffered, -chunk.Length) == 0 && Volatile.Read(ref _closed) == 0) events.OnDrain();
                         continue;
                     }
@@ -175,12 +182,19 @@ public sealed class SocketNetworkBackend : INetworkBackend
             events.OnClose(error);
         }
 
-        public void Write(ReadOnlySpan<byte> data)
+        public void Write(ReadOnlySpan<byte> data) => WriteOwned(data.ToArray());
+
+        public void WriteOwned(ReadOnlyMemory<byte> data)
         {
             if (data.IsEmpty || Volatile.Read(ref _closed) != 0) return;
-            lock (_lock) _sendQueue.Enqueue(data.ToArray());
-            Interlocked.Add(ref _buffered, data.Length);
-            _sendSignal.Release();
+            bool signal;
+            lock (_lock)
+            {
+                signal = _sendQueue.Count == 0;
+                Interlocked.Add(ref _buffered, data.Length);
+                _sendQueue.Enqueue(data);
+            }
+            if (signal) _sendSignal.Release();
         }
 
         public void End()

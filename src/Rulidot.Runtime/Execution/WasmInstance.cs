@@ -108,7 +108,7 @@ public sealed unsafe class WasmInstance
 
         object? state = binding.NewState();
         ulong Limit(ulong n) => memory.Size >= n ? memory.Size - n : 0;
-        binding.SetMemory(state, memory.Pointer, memory.Size, Limit(1), Limit(2), Limit(4), Limit(8));
+        binding.SetMemory(state, memory.Pointer, memory.Size, Limit(1), Limit(2), Limit(4), Limit(8), memory.AddressMask);
 
         // Imported functions
         int fi = 0;
@@ -151,7 +151,7 @@ public sealed unsafe class WasmInstance
         if (missing.Count > 0)
             throw new InvalidOperationException($"unresolved imports: {string.Join(", ", missing)}");
         var staticImports = new Dictionary<string, object>(StringComparer.Ordinal);
-        if (state is not null && compiled.StaticImports.Count > 0) binding.OpenStaticImports(state, staticImports);
+        if (compiled.StaticImports.Count > 0) binding.OpenStaticImports(state, staticImports);
 
         var instance = new WasmInstance(compiled, memory, state, staticImports);
 
@@ -170,15 +170,18 @@ public sealed unsafe class WasmInstance
         foreach (var seg in module.Elements.Where(e => e.Mode == SegmentMode.Active))
         {
             if (seg.TableIndex != 0) throw new NotSupportedException("multiple tables are not supported");
-            long offset = Convert.ToInt64(instance.EvaluateConst(seg.Offset, ValType.I32));
-            if (offset < 0 || offset + seg.Items.Length > table.Length)
+            // (an i64 of a table64, an i32 otherwise: an index of either is unsigned)
+            ulong offset = module.IsTable64
+                ? (ulong)Convert.ToInt64(instance.EvaluateConst(seg.Offset, ValType.I64))
+                : (uint)Convert.ToInt32(instance.EvaluateConst(seg.Offset, ValType.I32));
+            if (offset > (ulong)table.Length || (ulong)seg.Items.Length > (ulong)table.Length - offset)
                 throw new WasmTrapException("out of bounds table access (element segment)");
             for (int j = 0; j < seg.Items.Length; j++)
             {
                 var item = seg.Items[j];
                 if (item.Kind == ConstExprKind.RefNull) continue;
                 if (item.Kind != ConstExprKind.RefFunc) throw new NotSupportedException($"element expression {item}");
-                table.Set((int)(offset + j), ptrs[item.Index], compiled.CanonicalTypeIds[module.GetFunctionTypeIndex(item.Index)]);
+                table.Set((int)offset + j, ptrs[item.Index], compiled.CanonicalTypeIds[module.GetFunctionTypeIndex(item.Index)]);
             }
         }
         binding.SetTable(state, table, table.Address);
@@ -193,7 +196,10 @@ public sealed unsafe class WasmInstance
                 passive[i] = seg.Data.ToArray();
                 continue;
             }
-            ulong offset = (ulong)(uint)Convert.ToInt32(instance.EvaluateConst(seg.Offset, ValType.I32));
+            // (an i64 of a memory64, an i32 otherwise: an address of either is unsigned)
+            ulong offset = module.IsMemory64
+                ? (ulong)Convert.ToInt64(instance.EvaluateConst(seg.Offset, ValType.I64))
+                : (uint)Convert.ToInt32(instance.EvaluateConst(seg.Offset, ValType.I32));
             memory.Write(offset, seg.Data.Span);
         }
         binding.SetPassiveData(state, passive);
@@ -235,9 +241,7 @@ public sealed unsafe class WasmInstance
 
     /// <summary>
     /// This instance's object of the functions of an import module that was bound when the module was compiled
-    /// (<see cref="WasmCompilerOptions.StaticImports"/>), where the code keeps its state in an object per instance
-    /// (<see cref="WasmStateMode.Argument"/>); null where it calls the type's static methods, or for a module
-    /// that was not bound so.
+    /// (<see cref="WasmCompilerOptions.StaticImports"/>). Returns null for static method calls and unbound modules.
     /// </summary>
     public object? GetStaticImports(string module) => _staticImports.GetValueOrDefault(module);
 

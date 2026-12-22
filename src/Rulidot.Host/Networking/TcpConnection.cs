@@ -62,9 +62,8 @@ internal sealed class TcpConnection : INetworkConnectionEvents
     {
         int wnd = RcvWnd();
         _lastWnd = wnd << _rcvWscale;
-        Span<byte> payload = payloadLength <= 4096 ? stackalloc byte[payloadLength] : new byte[payloadLength];
-        if (payloadLength > 0) _sendq.CopyTo(payload, SeqDiff(seq, _sndUna));
-        _stack.SendTcp(_ip, _port, _gport, _rcvNxt, flags, seq, payload, options, wnd);
+        _stack.SendTcp(_ip, _port, _gport, _rcvNxt, flags, seq, options, wnd,
+            _sendq, SeqDiff(seq, _sndUna), payloadLength);
     }
 
     private void SendAck() => Send(Ack, _sndNxt);
@@ -171,7 +170,7 @@ internal sealed class TcpConnection : INetworkConnectionEvents
     private void Refuse(Exception? error)
     {
         if (error is not null) _stack.Log?.Invoke($"[net] tcp connect {NetStack.IpString(_ip)}:{_port}: {error.Message}");
-        _stack.SendTcp(_ip, _port, _gport, _rcvNxt, Rst | Ack, 0, [], [], 0);
+        _stack.SendTcp(_ip, _port, _gport, _rcvNxt, Rst | Ack, 0, [], 0);
         Close();
     }
 
@@ -261,7 +260,7 @@ internal sealed class TcpConnection : INetworkConnectionEvents
     // ---- Guest segments ----
 
     /// <summary>A segment from the guest for this connection (under the stack's lock).</summary>
-    public void Input(TcpSegment seg, ReadOnlySpan<byte> payload)
+    public void Input(TcpSegment seg, ReadOnlyMemory<byte> payload)
     {
         if ((seg.Flags & Rst) != 0)
         {
@@ -326,7 +325,10 @@ internal sealed class TcpConnection : INetworkConnectionEvents
             }
             if (data.Length > 0 && !_guestFin)
             {
-                _handle!.Write(data);
+                // The stack owns the complete frame. Its payload stays valid
+                // until the socket is done with it, even after the guest frees the skb.
+                if (_handle is IOwnedNetworkConnection owned) owned.WriteOwned(data);
+                else _handle!.Write(data.Span);
                 _rcvNxt += (uint)data.Length;
             }
             if (fin && !_guestFin)
